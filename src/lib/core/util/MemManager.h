@@ -17,6 +17,7 @@
 
 #pragma once
 
+#include <algorithm>
 #include <cstdint>
 #include <cstddef>
 #include <cstdlib>
@@ -122,10 +123,11 @@ public:
     assert((alignment != 0U) && ((alignment & (alignment - 1U)) == 0U));
     assert(alignment >= sizeof(void*));
 
-    if(bytes == 0)
+    const size_t alignment_mask = alignment - 1;
+    if(bytes == 0 || bytes > SIZE_MAX - alignment_mask)
       return nullptr;
 
-    bytes = ((bytes + alignment - 1) / alignment) * alignment;
+    bytes = (bytes + alignment_mask) & ~alignment_mask;
 
 #ifdef _WIN32
     void* ptr = _aligned_malloc(bytes, alignment);
@@ -294,8 +296,12 @@ private:
   // glibc keeps freed blocks below its dynamic mmap threshold in per-thread arenas
   void* mapHugePages(size_t bytes)
   {
-    const size_t page_bytes = 4096;
-    const size_t mapped = (bytes + page_bytes - 1) & ~(page_bytes - 1);
+    constexpr size_t page_mask = 4096 - 1;
+    if(bytes > SIZE_MAX - page_mask)
+      return nullptr;
+    const size_t mapped = (bytes + page_mask) & ~page_mask;
+    if(mapped > SIZE_MAX - huge_page_bytes)
+      return nullptr;
     const size_t span = mapped + huge_page_bytes;
     auto base =
         (uint8_t*)mmap(nullptr, span, PROT_READ | PROT_WRITE, MAP_PRIVATE | MAP_ANONYMOUS, -1, 0);

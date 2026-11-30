@@ -222,6 +222,10 @@ target_include_directories(grk_huge_grid_touch_memory_test PRIVATE
 )
 add_test(NAME grk_huge_grid_touch_memory_test COMMAND grk_huge_grid_touch_memory_test)
 
+add_executable(grk_aligned_alloc_overflow_test GrkAlignedAllocOverflowTest.cpp)
+target_link_libraries(grk_aligned_alloc_overflow_test Threads::Threads)
+add_test(NAME grk_aligned_alloc_overflow_test COMMAND grk_aligned_alloc_overflow_test)
+
 # OSS-Fuzz OOM: 65535 tiles of 257 components
 if(GRK_DATA_ROOT)
   add_test(NAME grk_many_tiles_mercury_memory_test
