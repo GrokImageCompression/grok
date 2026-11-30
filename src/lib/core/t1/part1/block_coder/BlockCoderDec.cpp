@@ -15,6 +15,8 @@
  *
  */
 
+#include <new>
+
 #include "CodeblockDecompress.h"
 #include "t1_luts.h"
 #include "BlockCoder.h"
@@ -74,22 +76,16 @@ void BlockCoder::decompressBackup(void)
 {
   if(cacheAll(cacheStrategy_))
   {
-    coder.backup();
     auto cb = coder.backup_;
     if(!cb->uncompressedBufBackup_.alloc2d(w_, w_, h_, false))
-    {
-      grklog.error("Out of memory");
-      return;
-    }
+      throw std::bad_alloc();
     if(!cb->flagsBackup_)
     {
       cb->flagsBackup_ = (grk_flag*)grk::grk_aligned_malloc(flagsLen_ * sizeof(grk_flag));
       if(!cb->flagsBackup_)
-      {
-        grklog.error("Out of memory");
-        return;
-      }
+        throw std::bad_alloc();
     }
+    coder.backup();
     memcpy(cb->uncompressedBufBackup_.getBuffer(), uncompressedData_,
            (size_t)w_ * h_ * sizeof(int32_t));
     memcpy(cb->flagsBackup_, flags_, flagsLen_ * sizeof(grk_flag));

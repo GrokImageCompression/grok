@@ -20,6 +20,7 @@
 #include <cstdio>
 #include <cstdlib>
 #include <cstring>
+#include <limits>
 #include <mutex>
 #include <string>
 #include <vector>
@@ -479,12 +480,31 @@ bool mercuryRejectsOverstatedLength(const Layout& layout, const std::vector<uint
   return ok;
 }
 
+bool rejectsUnallocatableBuffer(void)
+{
+  CallbackStream stream;
+  grk_stream_params streamParams = {};
+  streamParams.read_fn = readBytes;
+  streamParams.seek_fn = seekTo;
+  streamParams.user_data = &stream;
+  streamParams.double_buffer_len = std::numeric_limits<size_t>::max();
+  grk_decompress_parameters params = {};
+  auto codec = grk_decompress_init(&streamParams, &params);
+  if(!codec && stream.largestRead == 0)
+    return true;
+
+  if(codec)
+    grk_object_unref(codec);
+  fprintf(stderr, "Stream initialization must fail before reading if allocation fails\n");
+  return false;
+}
+
 int runClassic(void)
 {
   const Layout layouts[] = {{"tiles", CLASSIC_IMAGE_SIZE, TILE_SIZE, false},
                             {"tiles with TLM", CLASSIC_IMAGE_SIZE, TILE_SIZE, true},
                             {"single tile", CLASSIC_IMAGE_SIZE, 0, false}};
-  int result = 0;
+  int result = rejectsUnallocatableBuffer() ? 0 : 1;
   for(const auto& layout : layouts)
   {
     std::vector<uint8_t> bytes;

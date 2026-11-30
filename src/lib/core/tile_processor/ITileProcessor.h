@@ -371,6 +371,9 @@ struct ITileProcessor
    */
   virtual bool hasError(void) = 0;
 
+  /** @brief Marks tile processing as failed. */
+  virtual void setError(void) = 0;
+
   /**
    * @brief Checks if the processor is initialized
    * @return true if initialized, false otherwise

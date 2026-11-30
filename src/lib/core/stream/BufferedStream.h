@@ -17,6 +17,8 @@
 
 #pragma once
 
+#include <new>
+
 #include "MemAdvisor.h"
 #include "buffer.h"
 
@@ -57,11 +59,16 @@ struct BufferedStream : public IStream
       throw std::runtime_error("BufferedStream: buffer size cannot be zero");
 
     initial_buffer_size = std::max(initial_buffer_size, buffer_size);
-    if(buffer)
-      buf_ = std::make_unique<BufferAligned8>(buffer, initial_buffer_size, false);
-    else
-      buf_ = std::make_unique<BufferAligned8>(
-          (uint8_t*)grk_aligned_malloc(4096, initial_buffer_size), initial_buffer_size, true);
+    buf_ = std::make_unique<BufferAligned8>();
+    const bool ownsBuffer = !buffer;
+    if(ownsBuffer)
+    {
+      buffer = static_cast<uint8_t*>(grk_aligned_malloc(4096, initial_buffer_size));
+      if(!buffer)
+        throw std::bad_alloc();
+    }
+    buf_->set_buf(buffer, initial_buffer_size);
+    buf_->set_owns_data(ownsBuffer);
   }
 
   /**

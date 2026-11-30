@@ -1200,6 +1200,11 @@ bool TileProcessor::hasError(void)
   return !success_;
 }
 
+void TileProcessor::setError(void)
+{
+  success_ = false;
+}
+
 grk_plugin_tile* TileProcessor::getCurrentPluginTile(void) const
 {
   return current_plugin_tile_;

@@ -76,16 +76,14 @@ IStream* StreamGenerator::createFileStream(void)
   {
     return createMappedFileReadStream(&streamParams_);
   }
-  FILE* file = nullptr;
+  std::unique_ptr<FILE, decltype(&grkFreeFile)> ownedFile(nullptr, grkFreeFile);
+  FILE* file = streamParams_.is_read_stream ? stdin : stdout;
 
-  if(stdin_stdout)
-  {
-    file = streamParams_.is_read_stream ? stdin : stdout;
-  }
-  else
+  if(!stdin_stdout)
   {
     const char* mode = streamParams_.is_read_stream ? "rb" : "wb";
-    file = fopen(streamParams_.file, mode);
+    ownedFile.reset(fopen(streamParams_.file, mode));
+    file = ownedFile.get();
     if(!file)
     {
       grklog.error("Failed to open file %s.", streamParams_.file);
@@ -93,21 +91,19 @@ IStream* StreamGenerator::createFileStream(void)
     }
   }
 
-  auto stream = new BufferedStream(
+  auto stream = std::make_unique<BufferedStream>(
       nullptr, getInitialDoubleBufferLength(streamParams_.initial_double_buffer_len),
       getDoubleBufferLength(streamParams_.double_buffer_len), streamParams_.is_read_stream);
   uint64_t dataLen = streamParams_.is_read_stream ? getDataLengthFromFile(file) : 0;
   stream->setUserData(file, stdin_stdout ? nullptr : grkFreeFile, dataLen);
+  ownedFile.release();
   StreamCallbacks callbacks(grkReadFromFile, nullptr, grkSeekInFile, grkWriteToFile);
   stream->setCallbacks(callbacks);
 
-  if(streamParams_.is_read_stream && !validateStream(stream))
-  {
-    delete stream;
+  if(streamParams_.is_read_stream && !validateStream(stream.get()))
     return nullptr;
-  }
 
-  return stream;
+  return stream.release();
 }
 
 // CurlSyncFetch Stream Creation (handles both HTTP/HTTPS and /vsis3/)

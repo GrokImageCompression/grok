@@ -324,10 +324,10 @@ private:
           resWindowBufferSplit_[SPLIT_L]->attach(resWindowBuffer_);
           resWindowBufferSplit_[SPLIT_H]->attach(resWindowBuffer_, 0, tileCompAtLowerRes_.height());
         }
-        else
+        else if(!resWindowBufferSplit_[SPLIT_L]->alloc2d(clear) ||
+                !resWindowBufferSplit_[SPLIT_H]->alloc2d(clear))
         {
-          resWindowBufferSplit_[SPLIT_L]->alloc2d(clear);
-          resWindowBufferSplit_[SPLIT_H]->alloc2d(clear);
+          return false;
         }
         for(uint8_t i = 0; i < SPLIT_NUM_ORIENTATIONS; ++i)
         {

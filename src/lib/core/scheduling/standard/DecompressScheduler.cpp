@@ -15,6 +15,8 @@
  *
  */
 
+#include <new>
+
 #include "TFSingleton.h"
 #include "TileFutureManager.h"
 
@@ -372,13 +374,25 @@ bool DecompressScheduler::scheduleT1(ITileProcessor* tileProcessor)
           {
             auto& block = blocks[i];
             block.finalLayer_ = finalLayer;
-            t1::ICoder* coder = pooled.get();
-            if(block.needsCachedCoder())
-              coder = t1::CoderFactory::makeCoder(tileProcessor->getTCP()->isHT(), false, cbw, cbh,
-                                                  tileProcessor->getTileCacheStrategy());
             try
             {
+              std::unique_ptr<t1::ICoder> newCoder;
+              auto coder = pooled.get();
+              if(block.needsCachedCoder())
+              {
+                newCoder.reset(t1::CoderFactory::makeCoder(tileProcessor->getTCP()->isHT(), false,
+                                                           cbw, cbh,
+                                                           tileProcessor->getTileCacheStrategy()));
+                coder = newCoder.get();
+              }
               block.open(coder);
+              newCoder.release();
+            }
+            catch(const std::bad_alloc&)
+            {
+              tileProcessor->setError();
+              grklog.error("Out of memory decoding code block");
+              return;
             }
             catch(const std::runtime_error& rerr)
             {

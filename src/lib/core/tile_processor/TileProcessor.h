@@ -344,6 +344,7 @@ struct TileProcessor : virtual public ITileProcessor
   void setTruncated(void) override;
 
   bool hasError(void) override;
+  void setError(void) override;
 
   bool isInitialized(void) override;
 
