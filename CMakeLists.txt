@@ -16,7 +16,7 @@
 cmake_minimum_required(VERSION 3.21)
 
 project(GROK
-  VERSION 21.0.0
+  VERSION 21.1.0
   LANGUAGES C CXX)
 
 #######################################
@@ -30,7 +30,7 @@ set(PACKAGE_VERSION "${PROJECT_VERSION}")
 # As autotools does not support X.Y notation for SOVERSION, we have to use
 # two different versions, one for Grok itself and one for its .so
 if(NOT GROK_SOVERSION)
-  set(GROK_SOVERSION 2)
+  set(GROK_SOVERSION 3)
 endif()
 set(GROK_LIBRARY_PROPERTIES
   VERSION   "${GROK_VERSION_MAJOR}.${GROK_VERSION_MINOR}.${GROK_VERSION_PATCH}"
