@@ -98,8 +98,11 @@ bool MarkerParser::readSOTorEOC(void)
     return false;
 
   if(currMarkerId_ != SOT && currMarkerId_ != EOC)
+  {
     grklog.warn("Expected SOT or EOC marker - read %s marker instead.",
                 markerString(currMarkerId_).c_str());
+    return false;
+  }
 
   return true;
 }

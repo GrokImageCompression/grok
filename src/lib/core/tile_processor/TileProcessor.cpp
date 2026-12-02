@@ -536,7 +536,7 @@ bool TileProcessor::decompressPrepareWithTLM(const std::shared_ptr<TPFetchSeq>& 
     // read SOT marker id
     try
     {
-      if(!markerParser_->readSOTorEOC())
+      if(!markerParser_->readId(false))
         return false;
     }
     catch(const t1_t2::InvalidMarkerException& ime)
