@@ -13,16 +13,22 @@
 
 Grok is an open-source JPEG 2000 codec licensed under AGPL v3.
 
+### Trusted By
+
+<a href="https://www.kb.nl/" title="KB National Library of the Netherlands">
+  <img src="doc/images/kb-logo.png" alt="KB National Library of the Netherlands" width="290" />
+</a>
+
 ### Performance
 
 Grok is integrated into [GDAL](https://gdal.org).
 Benchmark results (16 threads, GDAL release build, Fedora 42):
 
-| Workflow                     | Grok (JP2Grok) | Kakadu (JP2KAK) | OpenJPEG     |
-|------------------------------|----------------|------------------|--------------|
-| Spot 6 (Network Storage)    | 35.17 s        | 344 s            | 85 s         |
-| Spot 6 (Local Storage)      | 26.92 s        | 30.57 s          | 52.09 s      |
-| Pleiades (Region)           | 0.74 s         | 1.41 s           | 4.28 s       |
+| Workflow                 | JP2Grok | JP2KAK  | JP2OpenJPEG |
+|--------------------------|---------|---------|-------------|
+| Spot 6 (Network Storage) | 35.17 s | 344 s   | 85 s        |
+| Spot 6 (Local Storage)   | 26.92 s | 30.57 s | 52.09 s     |
+| Pleiades (Region)        | 0.74 s  | 1.41 s  | 4.28 s      |
 
 ### Features
 - High Throughput JPEG 2000 (HTJ2K) support
