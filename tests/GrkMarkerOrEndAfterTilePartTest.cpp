@@ -31,8 +31,11 @@ const uint32_t TILE_HEIGHT = 64;
 const uint8_t PRECISION = 8;
 const uint8_t NUM_RESOLUTIONS = 6;
 const uint8_t TILE_PART_DIVIDER = 'R';
-const uint16_t MARKER_TILE = 40;
-const uint8_t MARKER_AFTER_TILE_PART = 2;
+const uint32_t TILES_ACROSS = IMAGE_WIDTH / TILE_WIDTH;
+const uint16_t NUM_TILES = TILES_ACROSS * (IMAGE_HEIGHT / TILE_HEIGHT);
+const uint16_t SPLIT_TILE = 40;
+const uint8_t SPLIT_AFTER_TILE_PART = 2;
+const uint32_t REGION_Y0 = (SPLIT_TILE / TILES_ACROSS + 1) * TILE_HEIGHT;
 const uint32_t NUM_THREADS = 8;
 const uint32_t DECODES = 20;
 
@@ -112,7 +115,7 @@ bool compress(std::vector<uint8_t>& codestream)
   return true;
 }
 
-size_t endOfMarkerTilePart(const std::vector<uint8_t>& codestream)
+size_t splitOffset(const std::vector<uint8_t>& codestream)
 {
   size_t pos = 0;
   while(pos + 1 < codestream.size() && readBigEndian16(&codestream[pos]) != SOT)
@@ -125,47 +128,41 @@ size_t endOfMarkerTilePart(const std::vector<uint8_t>& codestream)
     if(tilePartLength == 0)
       break;
     pos += tilePartLength;
-    if(tileIndex == MARKER_TILE && tilePartIndex == MARKER_AFTER_TILE_PART)
+    if(tileIndex == SPLIT_TILE && tilePartIndex == SPLIT_AFTER_TILE_PART)
       return pos;
   }
-  fprintf(stderr, "tile part %u of tile %u not found\n", MARKER_AFTER_TILE_PART, MARKER_TILE);
+  fprintf(stderr, "tile part %u of tile %u not found\n", SPLIT_AFTER_TILE_PART, SPLIT_TILE);
   return 0;
 }
 
-bool tilesBeforeMarkerMatch(const grk_image* image)
+int32_t sampleAt(const grk_image_comp& comp, uint32_t x, uint32_t y)
 {
-  if(!image || !image->comps[0].data || image->comps[0].w != IMAGE_WIDTH ||
-     image->comps[0].h != IMAGE_HEIGHT)
+  size_t index = (size_t)y * comp.stride + x;
+  return comp.data_type == GRK_INT_16 ? static_cast<const int16_t*>(comp.data)[index]
+                                      : static_cast<const int32_t*>(comp.data)[index];
+}
+
+bool imageMatchesSource(const grk_image* image)
+{
+  if(!image || !image->comps[0].data)
   {
-    fprintf(stderr, "decoded image has the wrong geometry\n");
+    fprintf(stderr, "decoded image has no data\n");
     return false;
   }
   const auto& comp = image->comps[0];
-  uint32_t tilesAcross = IMAGE_WIDTH / TILE_WIDTH;
-  for(uint16_t tile = 0; tile < MARKER_TILE; ++tile)
-  {
-    uint32_t x0 = (tile % tilesAcross) * TILE_WIDTH;
-    uint32_t y0 = (tile / tilesAcross) * TILE_HEIGHT;
-    for(uint32_t y = y0; y < y0 + TILE_HEIGHT; ++y)
-      for(uint32_t x = x0; x < x0 + TILE_WIDTH; ++x)
+  for(uint32_t y = 0; y < comp.h; ++y)
+    for(uint32_t x = 0; x < comp.w; ++x)
+      if(sampleAt(comp, x, y) != expectedSample(comp.x0 + x, comp.y0 + y))
       {
-        size_t index = (size_t)y * comp.stride + x;
-        int32_t sample = comp.data_type == GRK_INT_16
-                             ? static_cast<const int16_t*>(comp.data)[index]
-                             : static_cast<const int32_t*>(comp.data)[index];
-        if(sample != expectedSample(x, y))
-        {
-          fprintf(stderr, "tile %u differs from the source at (%u,%u)\n", tile, x, y);
-          return false;
-        }
+        fprintf(stderr, "decoded image differs from the source at (%u,%u)\n", comp.x0 + x,
+                comp.y0 + y);
+        return false;
       }
-  }
   return true;
 }
 
-bool decodeMatches(std::vector<uint8_t>& stream)
+bool decodeMatches(std::vector<uint8_t>& stream, grk_decompress_parameters& params)
 {
-  grk_decompress_parameters params = {};
   grk_stream_params streamParams = {};
   streamParams.buf = stream.data();
   streamParams.buf_len = stream.size();
@@ -182,9 +179,68 @@ bool decodeMatches(std::vector<uint8_t>& stream)
   else if(!grk_decompress(codec, nullptr))
     fprintf(stderr, "grk_decompress failed\n");
   else
-    matches = tilesBeforeMarkerMatch(grk_decompress_get_image(codec));
+    matches = imageMatchesSource(grk_decompress_get_image(codec));
   grk_object_unref(codec);
   return matches;
+}
+
+bool copyBand(uint32_t yBegin, uint32_t yEnd, grk_image* image, void* userData)
+{
+  auto* output = static_cast<std::vector<int32_t>*>(userData);
+  const auto& comp = image->comps[0];
+  for(uint32_t y = yBegin; y < yEnd; ++y)
+    for(uint32_t x = 0; x < comp.w; ++x)
+      (*output)[(size_t)(comp.y0 + y) * IMAGE_WIDTH + x] = sampleAt(comp, x, y);
+  return true;
+}
+
+bool truncatedBandsMatch(std::vector<uint8_t>& stream)
+{
+  grk_decompress_parameters params = {};
+  grk_stream_params streamParams = {};
+  streamParams.buf = stream.data();
+  streamParams.buf_len = stream.size();
+  grk_object* codec = grk_decompress_init(&streamParams, &params);
+  if(!codec)
+  {
+    fprintf(stderr, "grk_decompress_init failed\n");
+    return false;
+  }
+  std::vector<int32_t> output((size_t)IMAGE_WIDTH * IMAGE_HEIGHT, -1);
+  bool decoded = false;
+  grk_header_info headerInfo = {};
+  if(!grk_decompress_read_header(codec, &headerInfo))
+    fprintf(stderr, "grk_decompress_read_header failed\n");
+  else
+  {
+    grk_decompress_set_band_callback(codec, copyBand, &output);
+    decoded = grk_decompress(codec, nullptr);
+    if(!decoded)
+      fprintf(stderr, "grk_decompress failed\n");
+  }
+  grk_object_unref(codec);
+  if(!decoded)
+    return false;
+
+  for(uint16_t tile = 0; tile < NUM_TILES; ++tile)
+  {
+    if(tile == SPLIT_TILE)
+      continue;
+    uint32_t x0 = (tile % TILES_ACROSS) * TILE_WIDTH;
+    uint32_t y0 = (tile / TILES_ACROSS) * TILE_HEIGHT;
+    for(uint32_t y = y0; y < y0 + TILE_HEIGHT; ++y)
+      for(uint32_t x = x0; x < x0 + TILE_WIDTH; ++x)
+      {
+        int32_t expected = tile < SPLIT_TILE ? expectedSample(x, y) : 0;
+        if(output[(size_t)y * IMAGE_WIDTH + x] != expected)
+        {
+          fprintf(stderr, "band output of tile %u is %d at (%u,%u), expected %d\n", tile,
+                  output[(size_t)y * IMAGE_WIDTH + x], x, y, expected);
+          return false;
+        }
+      }
+  }
+  return true;
 }
 } // namespace
 
@@ -205,13 +261,14 @@ int main(void)
   grk_initialize(nullptr, NUM_THREADS, nullptr);
 
   std::vector<uint8_t> codestream;
-  size_t insertAt = 0;
-  if(!compress(codestream) || (insertAt = endOfMarkerTilePart(codestream)) == 0)
+  size_t splitAt = 0;
+  if(!compress(codestream) || (splitAt = splitOffset(codestream)) == 0)
   {
     grk_deinitialize();
     return 1;
   }
 
+  int result = 0;
   const struct
   {
     const char* name;
@@ -219,22 +276,41 @@ int main(void)
     size_t length;
   } segments[] = {{"COM", COM_SEGMENT, sizeof(COM_SEGMENT)},
                   {"PPM", PPM_SEGMENT, sizeof(PPM_SEGMENT)}};
-  int result = 0;
   for(const auto& segment : segments)
   {
-    std::vector<uint8_t> stream(codestream.begin(), codestream.begin() + (long)insertAt);
+    std::vector<uint8_t> stream(codestream.begin(), codestream.begin() + (long)splitAt);
     stream.insert(stream.end(), segment.bytes, segment.bytes + segment.length);
-    stream.insert(stream.end(), codestream.begin() + (long)insertAt, codestream.end());
+    stream.insert(stream.end(), codestream.begin() + (long)splitAt, codestream.end());
     for(uint32_t i = 0; i < DECODES; ++i)
     {
-      if(!decodeMatches(stream))
+      grk_decompress_parameters params = {};
+      if(!decodeMatches(stream, params))
       {
         fprintf(stderr, "decode %u with a %s segment after tile part %u of tile %u failed\n", i,
-                segment.name, MARKER_AFTER_TILE_PART, MARKER_TILE);
+                segment.name, SPLIT_AFTER_TILE_PART, SPLIT_TILE);
         result = 1;
         break;
       }
     }
+    grk_decompress_parameters regionParams = {};
+    regionParams.dw_x0 = 0;
+    regionParams.dw_x1 = IMAGE_WIDTH;
+    regionParams.dw_y0 = REGION_Y0;
+    regionParams.dw_y1 = IMAGE_HEIGHT;
+    if(!decodeMatches(stream, regionParams))
+    {
+      fprintf(stderr, "region decode below tile %u with a %s segment failed\n", SPLIT_TILE,
+              segment.name);
+      result = 1;
+    }
+  }
+
+  std::vector<uint8_t> truncated(codestream.begin(), codestream.begin() + (long)splitAt);
+  if(!truncatedBandsMatch(truncated))
+  {
+    fprintf(stderr, "band decode of a stream cut after tile part %u of tile %u failed\n",
+            SPLIT_AFTER_TILE_PART, SPLIT_TILE);
+    result = 1;
   }
 
   grk_deinitialize();

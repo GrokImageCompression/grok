@@ -111,6 +111,7 @@ struct MarkerParser
 
 private:
   static std::string markerString(uint16_t marker);
+  bool skipMarkerSegmentsBeforeSOTorEOC(void);
 
   std::unordered_map<uint16_t, IMarkerProcessor*> processors_;
   uint16_t currMarkerId_ = 0;

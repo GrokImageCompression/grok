@@ -446,9 +446,9 @@ add_executable(grk_tile_part_rejection_race_test GrkTilePartRejectionRaceTest.cp
 target_link_libraries(grk_tile_part_rejection_race_test ${GROK_CORE_NAME} spdlog::spdlog)
 add_test(NAME grk_tile_part_rejection_race_test COMMAND grk_tile_part_rejection_race_test)
 
-add_executable(grk_marker_after_tile_part_test GrkMarkerAfterTilePartTest.cpp)
-target_link_libraries(grk_marker_after_tile_part_test ${GROK_CORE_NAME} spdlog::spdlog)
-add_test(NAME grk_marker_after_tile_part_test COMMAND grk_marker_after_tile_part_test)
+add_executable(grk_marker_or_end_after_tile_part_test GrkMarkerOrEndAfterTilePartTest.cpp)
+target_link_libraries(grk_marker_or_end_after_tile_part_test ${GROK_CORE_NAME} spdlog::spdlog)
+add_test(NAME grk_marker_or_end_after_tile_part_test COMMAND grk_marker_or_end_after_tile_part_test)
 
 # Regression for an OSS-Fuzz leak: a late tile part of an already-scheduled tile
 # re-initialized the tile while its decompress was running, leaking precincts and

@@ -496,13 +496,18 @@ bool CodeStreamDecompress::decompress(grk_plugin_tile* tile)
             if(band.yEnd > band.yBegin)
             {
               bool rowHasFailedTile = false;
+              bool rowHasMissingTile = false;
               for(uint16_t col = 0; col < band.numCols; col++)
               {
                 uint16_t tileIndex =
                     static_cast<uint16_t>(nextBandTileY_ * numTileCols + (band.tileX0 + col));
                 auto cacheEntry = tileCache_->get(tileIndex);
-                if(cacheEntry && cacheEntry->processor() && cacheEntry->processor()->hasError())
+                auto processor = cacheEntry ? cacheEntry->processor() : nullptr;
+                if(processor && processor->hasError())
                   rowHasFailedTile = true;
+                // single-tile images move tile data into the strip buffer and keep no tile image
+                if(scratchImage_->has_multiple_tiles && (!processor || !processor->getImage()))
+                  rowHasMissingTile = true;
               }
               // no strip buffer means no tile decompressed, and quietly skipping a
               // band would shift every later band in the output
@@ -520,6 +525,18 @@ bool CodeStreamDecompress::decompress(grk_plugin_tile* tile)
               }
               else
               {
+                // the strip buffer still holds the previous tile row
+                if(rowHasMissingTile)
+                {
+                  for(uint16_t i = 0; i < scratchImage_->numcomps; i++)
+                  {
+                    auto comp = scratchImage_->comps + i;
+                    if(comp->data)
+                      memset(comp->data, 0,
+                             (size_t)comp->stride * comp->h *
+                                 GrkImage::sizeOfDataType(comp->data_type));
+                  }
+                }
                 // Composite all tiles in this row into the strip buffer
                 for(uint16_t col = 0; col < band.numCols; col++)
                 {

@@ -92,19 +92,30 @@ void MarkerParser::setSOT(void)
   foundEOC_ = false;
 }
 
+bool MarkerParser::skipMarkerSegmentsBeforeSOTorEOC(void)
+{
+  while(currMarkerId_ != SOT && currMarkerId_ != EOC)
+  {
+    grklog.warn("Expected SOT or EOC marker - read %s marker instead.",
+                markerString(currMarkerId_).c_str());
+    // T.800 Table A.2: SOC, SOD, EPH and 0xff30 to 0xff3f have no segment length
+    bool hasSegmentLength = currMarkerId_ != SOC && currMarkerId_ != SOD && currMarkerId_ != EPH &&
+                            (currMarkerId_ < 0xff30 || currMarkerId_ > 0xff3f);
+    uint16_t segmentLength = 0;
+    if(!hasSegmentLength || !readShort(stream_, &segmentLength) ||
+       segmentLength < MARKER_LENGTH_BYTES)
+      return false;
+    if(!stream_->skip(segmentLength - MARKER_LENGTH_BYTES) || !readId(false))
+      return false;
+  }
+  return true;
+}
+
 bool MarkerParser::readSOTorEOC(void)
 {
   if(!readId(false))
     return false;
-
-  if(currMarkerId_ != SOT && currMarkerId_ != EOC)
-  {
-    grklog.warn("Expected SOT or EOC marker - read %s marker instead.",
-                markerString(currMarkerId_).c_str());
-    return false;
-  }
-
-  return true;
+  return skipMarkerSegmentsBeforeSOTorEOC();
 }
 
 bool MarkerParser::endOfCodeStream(void)
@@ -130,6 +141,11 @@ bool MarkerParser::readSOTafterSOD(void)
                     "Tile may be truncated.");
         return true;
       }
+      if(!skipMarkerSegmentsBeforeSOTorEOC())
+      {
+        grklog.warn("Ignoring %u bytes remaining in the stream.", stream_->numBytesLeft());
+        throw DecodeUnknownMarkerAtEndOfTileException();
+      }
     }
     catch([[maybe_unused]] const t1_t2::InvalidMarkerException& ume)
     {
@@ -138,24 +154,8 @@ bool MarkerParser::readSOTafterSOD(void)
                   currId());
       throw DecodeUnknownMarkerAtEndOfTileException();
     }
-
-    switch(currId())
-    {
-      // we found the EOC marker - set state accordingly and return true;
-      // we can ignore all data after EOC
-      case EOC:
-        foundEOC_ = true;
-        break;
-      // start of another tile
-      case SOT:
-        break;
-      default:
-        grklog.warn("findNextTile: expected EOC or SOT "
-                    "but found marker 0x%.4x.\nIgnoring %u bytes "
-                    "remaining in the stream.",
-                    currId(), stream_->numBytesLeft() + 2);
-        throw DecodeUnknownMarkerAtEndOfTileException();
-    }
+    if(currId() == EOC)
+      foundEOC_ = true;
   }
 
   return true;
