@@ -16,7 +16,7 @@ Grok is an open-source JPEG 2000 codec licensed under AGPL v3.
 ### Trusted By
 
 <a href="https://www.kb.nl/" title="KB National Library of the Netherlands">
-  <img src="doc/images/kb-logo.png" alt="KB National Library of the Netherlands" width="290" />
+  <img src="doc/images/kb-logo.png" alt="KB National Library of the Netherlands" width="128" height="128" />
 </a>
 
 ### Performance
