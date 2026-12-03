@@ -46,7 +46,7 @@ jobs:
   build:
     strategy:
       matrix:
-        os: [ubuntu-latest, macos-latest, windows-latest]
+        os: [ubuntu-latest, ubuntu-24.04-arm, macos-latest, windows-latest]
         shared_libs_flag: [ON, OFF]
       fail-fast: false
     runs-on: ${{ matrix.os }}
@@ -64,7 +64,7 @@ jobs:
       run: pip install pytest
 
     - name: Delete workflow runs
-      if: startsWith(matrix.os, 'ubuntu') && matrix.shared_libs_flag == 'ON'
+      if: matrix.os == 'ubuntu-latest' && matrix.shared_libs_flag == 'ON'
       uses: Mattraks/delete-workflow-runs@v2.0.6
 
     - name: ubuntu-dependencies
@@ -177,31 +177,6 @@ jobs:
       if: ${{ always() && startsWith(github.ref, 'refs/tags/') && matrix.shared_libs_flag == 'ON' }}
       with:
         files: build/grok-${{ matrix.os }}.zip
-
-  build-linux-arm64:
-    name: build (Linux arm64, GCC)
-    runs-on: ubuntu-24.04-arm
-    steps:
-    - uses: actions/checkout@v4
-      with:
-        submodules: true
-    - name: Configure with GCC
-      run: |
-        cmake -S . -B build \
-          -DCMAKE_BUILD_TYPE=$BUILD_TYPE \
-          -DCMAKE_C_COMPILER=gcc \
-          -DCMAKE_CXX_COMPILER=g++ \
-          -DBUILD_TESTING=ON \
-          -DGRK_BUILD_CORE_SWIG_BINDINGS=OFF \
-          -DGRK_ENABLE_LIBCURL=OFF
-    - name: Build Mercury tests
-      run: |
-        cmake --build build --parallel "$(nproc)" --target \
-          grk_mercury_forward_dwt_test grk_mercury_forward_ict_test grk_mercury_tile_bytes_test
-    - name: Run Mercury tests
-      run: |
-        ctest --test-dir build --output-on-failure --no-tests=error \
-          -R '^grk_mercury_(forward_dwt|forward_ict|tile_bytes)_test$'
 
   # Static musl build to guard against glibc-only assumptions (see issue #413).
   # Runs on an ubuntu runner via an Alpine container: actions/checkout cannot
