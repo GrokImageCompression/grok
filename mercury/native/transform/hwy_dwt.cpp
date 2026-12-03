@@ -1,3 +1,5 @@
+#include "hwy_arm_disable_targets.h"
+
 #include "transform/dwt_kernels.h"
 #include <assert.h>
 #include <cmath>

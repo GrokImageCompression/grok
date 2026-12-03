@@ -1,3 +1,5 @@
+#include "hwy_arm_disable_targets.h"
+
 #include <cmath>
 #include <cstdint>
 #include <vector>
