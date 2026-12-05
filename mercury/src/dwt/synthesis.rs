@@ -559,6 +559,7 @@ pub struct Synthesis {
     // Lifting steps
     vert_steps: Vec<LiftingStep>,
     hor_steps: Vec<LiftingStep>,
+    hor_heddles: Vec<MercuryLiftingStep>,
 
     // Line buffer pool
     lines: Vec<VliftLine>,
@@ -752,6 +753,7 @@ impl Synthesis {
             params,
             vert_steps,
             hor_steps,
+            hor_heddles: Vec::new(),
             lines,
             free_list,
             line_geom: (buf_width_0, buf_width_1, buf_neg_extent, buf_pos_extent),
@@ -1229,8 +1231,9 @@ impl Synthesis {
         }
 
         // Full horizontal synthesis using mercury
-        let mut ffi_steps: Vec<MercuryLiftingStep> =
-            self.hor_steps.iter_mut().map(|s| s.as_heddle()).collect();
+        self.hor_heddles.clear();
+        self.hor_heddles
+            .extend(self.hor_steps.iter_mut().map(|s| s.as_heddle()));
         let hp = crate::dwt::hsyn::MercuryHorSynthParams {
             phase_off_in: [self.params.phase_off_in[0], self.params.phase_off_in[1]],
             phase_width_in: [self.params.phase_width_in[0], self.params.phase_width_in[1]],
@@ -1246,13 +1249,13 @@ impl Synthesis {
                 self.lines[line_idx].phase0.yarn_i16(),
                 self.lines[line_idx].phase1.yarn_i16(),
                 &hp,
-                ffi_steps.as_mut_ptr(),
+                self.hor_heddles.as_mut_ptr(),
             ),
             SamplePrec::I32 => crate::dwt::hsyn::mercury_hweave_32(
                 self.lines[line_idx].phase0.yarn_i32(),
                 self.lines[line_idx].phase1.yarn_i32(),
                 &hp,
-                ffi_steps.as_mut_ptr(),
+                self.hor_heddles.as_mut_ptr(),
             ),
         }
     }

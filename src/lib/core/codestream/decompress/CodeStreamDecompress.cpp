@@ -827,7 +827,7 @@ bool CodeStreamDecompress::decompressImpl(std::set<uint16_t> pendingTiles)
   // callers that skip the composite or take a tile callback read the per-tile image
   const bool singleTileWindow =
       !ioBandCallback_ && !cp_.codingParams_.dec_.skipAllocateComposite_ &&
-      !cp_.decompressCallback_ && tilesToDecompress_.getSlatedTiles().size() == 1;
+      !cp_.decompressCallback_ && tilesToDecompress_.getSlatedTileRect().area() == 1;
   if(!activateScratch(singleTileWindow, scratchImage_.get()))
     return false;
   if(singleTileWindow)
@@ -1284,7 +1284,7 @@ bool CodeStreamDecompress::sequentialParseAndSchedule(bool multiTile)
    * 3. run out of data
    */
   bool concurrentTileParsing = TFSingleton::num_threads() > 1 &&
-                               tilesToDecompress_.getSlatedTiles().size() > 1 &&
+                               tilesToDecompress_.getSlatedTileRect().area() > 1 &&
                                stream_->isMemStream();
   while(((currTileIndex_ == -1) || !tilesToDecompress_.isSlated((uint16_t)currTileIndex_) ||
          (currTileProcessor_ && !currTileProcessor_->allSOTMarkersParsed())) &&
@@ -1674,7 +1674,7 @@ std::function<void()> CodeStreamDecompress::postMultiTile(void)
   return [this]() {
     if(!success_)
       return;
-    uint16_t numTilesToDecompress = (uint16_t)tilesToDecompress_.getSlatedTiles().size();
+    uint16_t numTilesToDecompress = (uint16_t)tilesToDecompress_.getSlatedTileRect().area();
     if(numTilesDecompressed_ == 0)
     {
       grklog.error("No tiles were decompressed.");
@@ -1964,7 +1964,7 @@ bool CodeStreamDecompress::doTileBatching(void)
 {
   // single thread runs the producer inline; batching throttles against a
   // consumer thread that does not exist, so disable it.
-  return tilesToDecompress_.getSlatedTiles().size() > 1 && cp_.asynchronous_ &&
+  return tilesToDecompress_.getSlatedTileRect().area() > 1 && cp_.asynchronous_ &&
          !TFSingleton::isSingleThreaded();
 }
 

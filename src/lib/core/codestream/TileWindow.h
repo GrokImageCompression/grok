@@ -68,7 +68,7 @@ public:
    */
   bool isSlated(uint16_t tile_index);
 
-  std::set<uint16_t>& getSlatedTiles(void);
+  std::set<uint16_t> getSlatedTiles(void);
 
   Rect16 getSlatedTileRect(void);
 
@@ -85,11 +85,6 @@ private:
    * @return uint16_t tile index
    */
   uint16_t index(Point16 tile);
-
-  /**
-   * @brief tiles slated for decompression
-   */
-  std::set<uint16_t> tilesSlatedForDecompression_;
 
   /**
    * @brief rectangular grid of all slated tiles

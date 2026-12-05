@@ -32,12 +32,6 @@ void TileWindow::slate(Rect16 tiles)
 {
   assert(!allTiles_.intersection(tiles).empty());
   assert(!tiles.empty());
-  tilesSlatedForDecompression_.clear();
-  for(uint16_t j = tiles.y0; j < tiles.y1; ++j)
-  {
-    for(uint16_t i = tiles.x0; i < tiles.x1; ++i)
-      tilesSlatedForDecompression_.insert((uint16_t)(i + j * allTiles_.width()));
-  }
   slatedTiles_ = tiles;
 }
 void TileWindow::slate(Point16 tile)
@@ -56,12 +50,19 @@ uint16_t TileWindow::index(Point16 tile)
 
 bool TileWindow::isSlated(uint16_t tile_index)
 {
-  return tilesSlatedForDecompression_.find(tile_index) != tilesSlatedForDecompression_.end();
+  return slatedTiles_.contains((uint16_t)(tile_index % allTiles_.width()),
+                               (uint16_t)(tile_index / allTiles_.width()));
 }
 
-std::set<uint16_t>& TileWindow::getSlatedTiles(void)
+std::set<uint16_t> TileWindow::getSlatedTiles(void)
 {
-  return tilesSlatedForDecompression_;
+  std::set<uint16_t> tiles;
+  for(uint16_t j = slatedTiles_.y0; j < slatedTiles_.y1; ++j)
+  {
+    for(uint16_t i = slatedTiles_.x0; i < slatedTiles_.x1; ++i)
+      tiles.insert((uint16_t)(i + j * allTiles_.width()));
+  }
+  return tiles;
 }
 
 Rect16 TileWindow::getSlatedTileRect(void)
