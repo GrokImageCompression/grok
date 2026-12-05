@@ -76,8 +76,8 @@ public:
     // the decode scope has already exited so the thread-local override is gone.
     if(localExecutor_)
       localExecutor_->wait_for_all();
-    else
-      TFSingleton::get().wait_for_all();
+    else if(auto executor = pinnedGlobalExecutor_.lock())
+      executor->wait_for_all();
   }
 
   void init(grk_decompress_parameters* param) override;
@@ -716,6 +716,8 @@ private:
    * @brief Worker count of localExecutor_, reported to TFSingleton while it is active.
    */
   size_t localNumThreads_ = 1;
+
+  std::weak_ptr<tf::Executor> pinnedGlobalExecutor_;
 
   /**
    * @brief global HT flag

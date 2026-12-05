@@ -310,6 +310,8 @@ bool CodeStreamDecompress::decompress(grk_plugin_tile* tile)
   // grk_deinitialize cannot destroy it while this decode is in flight.
   // A codec on its own executor never touches the global one, so it is not built for it.
   auto pinnedExec = localExecutor_ ? nullptr : TFSingleton::acquire();
+  if(pinnedExec)
+    pinnedGlobalExecutor_ = pinnedExec;
   // Route all scheduling/wavelet work onto this codec's own executor while
   // decoding (single-threaded mode only; no-op when localExecutor_ is null).
   TFSingleton::ScopedExecutor scopedExec(localExecutor_.get(), localNumThreads_);
@@ -1429,6 +1431,8 @@ bool CodeStreamDecompress::decompressTile(uint16_t tileIndex)
   // grk_deinitialize cannot destroy it while this decode is in flight.
   // A codec on its own executor never touches the global one, so it is not built for it.
   auto pinnedExec = localExecutor_ ? nullptr : TFSingleton::acquire();
+  if(pinnedExec)
+    pinnedGlobalExecutor_ = pinnedExec;
   // Route all scheduling/wavelet work onto this codec's own executor while
   // decoding (single-threaded mode only; no-op when localExecutor_ is null).
   TFSingleton::ScopedExecutor scopedExec(localExecutor_.get(), localNumThreads_);
