@@ -1323,6 +1323,8 @@ fn weave_sink(
 }
 
 const MIN_STRIP_WIDTH: u32 = 1024;
+// 256 px strips made HiRISE reduce 2 regions narrower than 2048 px 10% faster, and wider regions and full resolution slower
+const NARROW_MIN_STRIP_WIDTH: u32 = 256;
 
 /// Build the decode graph for one tile row (all components of all tiles in
 /// the row). Returns None when the decode window leaves nothing of the row
@@ -1425,7 +1427,12 @@ fn dress_tile_loom(
             .map(|rect| rect.width())
             .min()
             .unwrap_or(0);
-        let strips = max_strips.min(narrowest / MIN_STRIP_WIDTH).max(1);
+        let wide_strips = narrowest / MIN_STRIP_WIDTH;
+        let strips = if wide_strips >= 2 {
+            max_strips.min(wide_strips)
+        } else {
+            max_strips.min(narrowest / NARROW_MIN_STRIP_WIDTH).max(1)
+        };
         let mut strip_chains: Vec<Vec<ColChain>> =
             (0..strips).map(|_| Vec::with_capacity(num_comps)).collect();
         let mut plan_comps = tile.comps;
