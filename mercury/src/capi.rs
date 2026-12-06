@@ -570,11 +570,9 @@ fn assemble_plan(
     };
     let window_cuts_a_tile = fetch_window
         && window.is_some_and(|window| {
-            let tiles = header.siz.tiles_across() * header.siz.tiles_down();
-            (0..tiles).any(|t| {
+            header.siz.tiles_intersecting(window).any(|t| {
                 let rect = header.siz.tile_rect(t);
-                let inside = intersect(window, rect);
-                !inside.is_empty() && inside != rect
+                intersect(window, rect) != rect
             })
         });
     let stream_packets = !params.is_null() && unsafe { (*params).stream_packets };

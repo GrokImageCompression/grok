@@ -110,6 +110,33 @@ impl SizParams {
         }
     }
 
+    pub fn tiles_intersecting(&self, window: Dims) -> impl Iterator<Item = u32> {
+        let tile_span = |start: u32, end: u32, image: (u32, u32), origin: u32, size: u32| {
+            let start = start.max(image.0);
+            let end = end.min(image.1);
+            if start >= end {
+                return 0..0;
+            }
+            (start - origin) / size..(end - origin).div_ceil(size)
+        };
+        let across = self.tiles_across();
+        let columns = tile_span(
+            window.x0,
+            window.x1,
+            (self.x_o_siz, self.x_siz),
+            self.xt_o_siz,
+            self.xt_siz,
+        );
+        let rows = tile_span(
+            window.y0,
+            window.y1,
+            (self.y_o_siz, self.y_siz),
+            self.yt_o_siz,
+            self.yt_siz,
+        );
+        rows.flat_map(move |ty| columns.clone().map(move |tx| ty * across + tx))
+    }
+
     /// Number of tiles in X direction.
     pub fn tiles_across(&self) -> u32 {
         if self.xt_siz == 0 {
@@ -386,5 +413,45 @@ mod tests {
             },
         ];
         assert!(s.check().unwrap_err().contains("at resolution 2"));
+    }
+
+    #[test]
+    fn tiles_intersecting_matches_tile_rect_overlap() {
+        let siz = SizParams {
+            x_siz: 103,
+            y_siz: 61,
+            x_o_siz: 9,
+            y_o_siz: 5,
+            xt_siz: 16,
+            yt_siz: 11,
+            xt_o_siz: 3,
+            yt_o_siz: 2,
+            components: vec![],
+        };
+        let tiles = siz.tiles_across() * siz.tiles_down();
+        let edges = [0, 3, 8, 9, 10, 18, 19, 20, 50, 102, 103, 104, 120];
+        for &x0 in &edges {
+            for &x1 in &edges {
+                for &(y0, y1) in &[
+                    (0, 70),
+                    (5, 6),
+                    (12, 13),
+                    (13, 40),
+                    (60, 61),
+                    (61, 70),
+                    (20, 10),
+                ] {
+                    let window = Dims { x0, y0, x1, y1 };
+                    let overlapping: Vec<u32> = (0..tiles)
+                        .filter(|&t| crate::decode::window::intersects(&window, &siz.tile_rect(t)))
+                        .collect();
+                    assert_eq!(
+                        siz.tiles_intersecting(window).collect::<Vec<_>>(),
+                        overlapping,
+                        "{window:?}"
+                    );
+                }
+            }
+        }
     }
 }

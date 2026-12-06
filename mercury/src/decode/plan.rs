@@ -883,13 +883,10 @@ pub fn draft(
     // Tiles the decode window misses are never parsed: with TLM their
     // tile-part headers are never even read, and the sequential walk only
     // reads their SOT to find the next tile-part.
-    let tile_in_window: Vec<bool> = (0..num_tiles as u32)
-        .map(|t| {
-            let Some(w) = window else { return true };
-            intersects(&w, &hdr.siz.tile_rect(t))
-        })
-        .collect();
-    let window_tiles: Vec<usize> = (0..num_tiles).filter(|&t| tile_in_window[t]).collect();
+    let window_tiles: Vec<usize> = match window {
+        Some(w) => hdr.siz.tiles_intersecting(w).map(|t| t as usize).collect(),
+        None => (0..num_tiles).collect(),
+    };
 
     // --- collect each decoded tile's packet-data segments, indexed like window_tiles ---
     let mut tile_segs: Vec<Vec<(u64, u64)>> = vec![Vec::new(); window_tiles.len()];
@@ -905,6 +902,10 @@ pub fn draft(
     let mut tile_opened = vec![false; window_tiles.len()];
     let walked_parts;
     let parts = if hdr.tlm.is_empty() {
+        let mut tile_in_window = vec![false; num_tiles];
+        for &t in &window_tiles {
+            tile_in_window[t] = true;
+        }
         walked_parts = chart_tile_parts(file, hdr, &tile_in_window)?;
         &walked_parts
     } else {
