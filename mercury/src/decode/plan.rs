@@ -15,6 +15,7 @@
 use std::ops::Range;
 use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
 use std::sync::{Arc, Mutex, OnceLock, mpsc};
+use std::time::{Duration, Instant};
 
 use crate::decode::ReadAt;
 use crate::decode::read_at::{
@@ -610,11 +611,17 @@ pub struct SotChainCursor {
     window_start: u64,
     parts_charted: u64,
     bytes_charted: u64,
-    cached_through: u64,
+    consecutive_slow_reads: u32,
 }
 
 // SOT windows made TCI cold regions (43 KB tile-parts) 2.5x faster and 650 KB tile-parts slower
 const SOT_WINDOW_BYTES: u64 = 256 << 10;
+
+// hercules: 12 byte reads take 0.4 to 1 us from the page cache and about 90 us from nvme
+const SLOW_SOT_READ: Duration = Duration::from_micros(20);
+
+// japan: one cached 12 byte ReadFile in a thousand takes over 20 us, never two in a row
+const SLOW_SOT_READS_BEFORE_WINDOWS: u32 = 3;
 
 impl SotChainCursor {
     pub fn start(
@@ -637,7 +644,7 @@ impl SotChainCursor {
             window_start: 0,
             parts_charted: 0,
             bytes_charted: 0,
-            cached_through: 0,
+            consecutive_slow_reads: 0,
         })
     }
 
@@ -683,19 +690,18 @@ impl SotChainCursor {
         let short_parts = self.parts_charted > 0
             && self.bytes_charted / self.parts_charted < SOT_WINDOW_BYTES / 2;
         let window_len = SOT_WINDOW_BYTES.min(self.codestream_end.saturating_sub(sot_pos));
-        if !short_parts || window_len < 12 || sot_pos + 12 <= self.cached_through {
-            file.draw_at(&mut sot, sot_pos).map_err(io_snag)?;
-            return Ok(sot);
-        }
         // warm TCI regions ran 1.3x slower copying 35 MB of cached window bytes per region
-        let window_end = sot_pos + window_len;
-        let mut far_end = [0u8; 12];
-        if file
-            .draw_at_if_cached(&mut far_end, window_end - 12)
-            .map_err(io_snag)?
+        if !short_parts
+            || window_len < 12
+            || self.consecutive_slow_reads < SLOW_SOT_READS_BEFORE_WINDOWS
         {
-            self.cached_through = window_end;
+            let started = Instant::now();
             file.draw_at(&mut sot, sot_pos).map_err(io_snag)?;
+            if started.elapsed() > SLOW_SOT_READ {
+                self.consecutive_slow_reads += 1;
+            } else {
+                self.consecutive_slow_reads = 0;
+            }
             return Ok(sot);
         }
         self.window.resize(window_len as usize, 0);
@@ -4609,26 +4615,22 @@ mod tests {
     struct CountingReader {
         bytes: Vec<u8>,
         reads: std::sync::atomic::AtomicU32,
-        cached: bool,
+        slow_read: fn(u32) -> bool,
     }
 
     impl ReadAt for CountingReader {
         fn draw_at(&self, buf: &mut [u8], off: u64) -> std::io::Result<()> {
-            self.reads
+            let read = self
+                .reads
                 .fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+            if (self.slow_read)(read) {
+                std::thread::sleep(SLOW_SOT_READ * 2);
+            }
             self.bytes.draw_at(buf, off)
         }
 
         fn extent(&self) -> std::io::Result<u64> {
             Ok(self.bytes.len() as u64)
-        }
-
-        fn draw_at_if_cached(&self, buf: &mut [u8], off: u64) -> std::io::Result<bool> {
-            if !self.cached {
-                return Ok(false);
-            }
-            self.draw_at(buf, off)?;
-            Ok(true)
         }
     }
 
@@ -4647,7 +4649,7 @@ mod tests {
         CountingReader {
             bytes,
             reads: std::sync::atomic::AtomicU32::new(0),
-            cached: false,
+            slow_read: |_| false,
         }
     }
 
@@ -4669,20 +4671,9 @@ mod tests {
     }
 
     #[test]
-    fn chart_reads_short_tile_parts_through_one_window() {
-        let file = sot_chain(1, SHORT_PART_BYTES);
-        let parts = chart_tile_parts(&file, &header(), &only_tile(5)).expect("chain charts");
-        assert_eq!(
-            parts.iter().map(|p| p.tile).collect::<Vec<_>>(),
-            (0..=5).collect::<Vec<_>>()
-        );
-        assert_eq!(file.reads.into_inner(), 2);
-    }
-
-    #[test]
-    fn chart_reads_cached_short_tile_parts_one_sot_at_a_time() {
+    fn chart_reads_slow_short_tile_parts_through_one_window() {
         let file = CountingReader {
-            cached: true,
+            slow_read: |_| true,
             ..sot_chain(1, SHORT_PART_BYTES)
         };
         let parts = chart_tile_parts(&file, &header(), &only_tile(5)).expect("chain charts");
@@ -4690,7 +4681,32 @@ mod tests {
             parts.iter().map(|p| p.tile).collect::<Vec<_>>(),
             (0..=5).collect::<Vec<_>>()
         );
-        assert_eq!(file.reads.into_inner(), 7);
+        assert_eq!(file.reads.into_inner(), SLOW_SOT_READS_BEFORE_WINDOWS + 1);
+    }
+
+    #[test]
+    fn chart_keeps_reading_one_sot_at_a_time_through_isolated_slow_reads() {
+        let file = CountingReader {
+            slow_read: |read| read % 2 == 1,
+            ..sot_chain(1, SHORT_PART_BYTES)
+        };
+        let parts = chart_tile_parts(&file, &header(), &only_tile(5)).expect("chain charts");
+        assert_eq!(
+            parts.iter().map(|p| p.tile).collect::<Vec<_>>(),
+            (0..=5).collect::<Vec<_>>()
+        );
+        assert_eq!(file.reads.into_inner(), 6);
+    }
+
+    #[test]
+    fn chart_reads_fast_short_tile_parts_one_sot_at_a_time() {
+        let file = sot_chain(1, SHORT_PART_BYTES);
+        let parts = chart_tile_parts(&file, &header(), &only_tile(5)).expect("chain charts");
+        assert_eq!(
+            parts.iter().map(|p| p.tile).collect::<Vec<_>>(),
+            (0..=5).collect::<Vec<_>>()
+        );
+        assert_eq!(file.reads.into_inner(), 6);
     }
 
     #[test]
