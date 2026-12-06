@@ -15,6 +15,7 @@
  *
  */
 
+#include <algorithm>
 #include <cstdio>
 #include <cstdlib>
 #include <string>
@@ -24,7 +25,7 @@
 namespace
 {
 const uint32_t MAX_WIDTH = 300;
-const uint32_t HEIGHT = 16;
+const uint32_t MAX_HEIGHT = 16;
 
 void discardLog(const char*, void*) {}
 
@@ -33,13 +34,13 @@ int32_t sourceSample(uint32_t x, uint32_t y)
   return (int32_t)(((x * 2654435761u + y * 40503u) >> 7) & 0xFF);
 }
 
-bool compress(const std::string& path, uint32_t width)
+bool compress(const std::string& path, uint32_t width, uint32_t height)
 {
   grk_image_comp params = {};
   params.dx = 1;
   params.dy = 1;
   params.w = width;
-  params.h = HEIGHT;
+  params.h = height;
   params.prec = 8;
   grk_image* image = grk_image_new(1, &params, GRK_CLRSPC_GRAY, true);
   if(!image || !image->comps[0].data)
@@ -48,11 +49,11 @@ bool compress(const std::string& path, uint32_t width)
     return false;
   }
   image->x1 = width;
-  image->y1 = HEIGHT;
+  image->y1 = height;
 
   auto* data = static_cast<int32_t*>(image->comps[0].data);
   uint32_t stride = image->comps[0].stride;
-  for(uint32_t y = 0; y < HEIGHT; ++y)
+  for(uint32_t y = 0; y < height; ++y)
     for(uint32_t x = 0; x < width; ++x)
       data[(size_t)y * stride + x] = sourceSample(x, y);
 
@@ -74,7 +75,7 @@ bool compress(const std::string& path, uint32_t width)
   return ok;
 }
 
-bool roundTripIsExact(const std::string& path, uint32_t width)
+bool roundTripIsExact(const std::string& path, uint32_t width, uint32_t height)
 {
   grk_decompress_parameters params = {};
   grk_stream_params streamParams = {};
@@ -96,7 +97,7 @@ bool roundTripIsExact(const std::string& path, uint32_t width)
             (int)image->comps[0].data_type);
     ok = false;
   }
-  for(uint32_t y = 0; ok && y < HEIGHT; ++y)
+  for(uint32_t y = 0; ok && y < height; ++y)
     for(uint32_t x = 0; x < width; ++x)
     {
       const grk_image_comp* comp = image->comps;
@@ -135,7 +136,9 @@ int main(void)
   int status = 0;
   for(uint32_t width = 2; width <= MAX_WIDTH; ++width)
   {
-    if(!compress(path, width) || !roundTripIsExact(path, width))
+    // WaveletPoolData sizes scratch by the larger dimension, so small widths need small heights
+    uint32_t height = std::min(width, MAX_HEIGHT);
+    if(!compress(path, width, height) || !roundTripIsExact(path, width, height))
       status = 1;
   }
   remove(path.c_str());

@@ -268,6 +268,40 @@ jobs:
     - name: test
       run: ctest --test-dir build-ubsan -R 'grk_wavelet_53_overflow_test|grk_region_decompress_int16_test|grk_region_decompress_97_int16_test|grk_termall_zero_length_segment_test' --output-on-failure
 
+  wavelet-memcheck:
+    name: Wavelet Memcheck (${{ matrix.target }})
+    runs-on: ubuntu-24.04
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - target: scalar
+            wavelet_options: -DHWY_COMPILE_ONLY_SCALAR
+          - target: SSE4
+            wavelet_options: -DHWY_COMPILE_ONLY_STATIC;-msse4.2;-maes;-mpclmul
+    steps:
+    - uses: actions/checkout@v4
+      with:
+        submodules: true
+
+    - name: Install Valgrind
+      run: sudo apt-get update && sudo apt-get install -y valgrind
+
+    - name: Build wavelet regression
+      env:
+        WAVELET_OPTIONS: ${{ matrix.wavelet_options }}
+      run: |
+        cmake -S . -B build-memcheck -G Ninja \
+          -DCMAKE_BUILD_TYPE=RelWithDebInfo -DBUILD_TESTING=ON \
+          -DGRK_TEST_REVERSE_DWT_COMPILE_OPTIONS="$WAVELET_OPTIONS" \
+          -DGRK_BUILD_MERCURY=OFF -DGRK_ENABLE_LIBCURL=OFF \
+          -DGRK_BUILD_JPEG=OFF -DGRK_BUILD_CORE_SWIG_BINDINGS=OFF
+        cmake --build build-memcheck --parallel "$(nproc)" --target grk_int16_horizontal_53_width_test
+
+    - name: Check wavelet scratch accesses
+      working-directory: build-memcheck
+      run: valgrind --tool=memcheck --error-exitcode=1 bin/grk_int16_horizontal_53_width_test
+
   lto-ctor-isa:
     runs-on: ubuntu-24.04
     steps:

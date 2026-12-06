@@ -407,7 +407,8 @@ namespace HWY_NAMESPACE
     const uint32_t dn = width >> 1;
     // dest overlaps bandL and bandH
     int16_t* even = scratch;
-    int16_t* row = scratch + grk_make_aligned_width<int16_t>(sn);
+    // WaveletPoolData sizes scratch per vector, so cache line alignment overruns it for tiny widths
+    int16_t* row = scratch + hwy::RoundUpTo(sn, L);
 
     even[0] = (int16_t)(bandL[0] - ((bandH[0] + 1) >> 1));
     uint32_t j = 1;
@@ -425,7 +426,7 @@ namespace HWY_NAMESPACE
     j = 0;
     for(; j + L <= numOddWithNextEven; j += L)
     {
-      auto evenCurrent = LoadU(di, even + j);
+      auto evenCurrent = Load(di, even + j);
       auto predict = predict_avg_16_53(di, evenCurrent, LoadU(di, even + j + 1));
       StoreInterleaved2(evenCurrent, LoadU(di, bandH + j) + predict, di, row + 2 * j);
     }
