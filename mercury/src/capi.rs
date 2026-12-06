@@ -129,7 +129,7 @@ pub const MERCURY_EPANIC: i32 = -3;
 /// Per-component SIZ info.
 #[repr(C)]
 pub struct MercurySizComp {
-    /// Bit depth, 1..38.
+    /// Bit depth, 1..16.
     pub precision: u8,
     /// 0 = unsigned, nonzero = signed.
     pub is_signed: bool,
@@ -316,6 +316,12 @@ unsafe fn draft_header_in(hdr: *const MercuryMainHeader) -> Result<MainHeaderIn,
     }
 
     let comps_c = unsafe { std::slice::from_raw_parts(h.comps, h.num_comps as usize) };
+    if let Some(c) = comps_c.iter().find(|c| !(1..=16).contains(&c.precision)) {
+        return Err(format!(
+            "SIZ: precision {} outside 1 to 16 bits",
+            c.precision
+        ));
+    }
     let components = comps_c
         .iter()
         .map(|c| SizComponent {
@@ -2491,6 +2497,21 @@ mod tests {
             panic!("2^20 block must be rejected");
         };
         assert!(msg.starts_with("COD: code-block"), "{msg}");
+    }
+
+    #[test]
+    fn host_header_with_17_bit_precision_is_rejected() {
+        let comps = [MercurySizComp {
+            precision: 17,
+            is_signed: false,
+            xr_siz: 1,
+            yr_siz: 1,
+        }];
+        let result = unsafe { draft_header_in(&host_header(&comps)) };
+        let Err(msg) = result else {
+            panic!("17-bit precision must be rejected");
+        };
+        assert!(msg.starts_with("SIZ: precision 17"), "{msg}");
     }
 
     #[test]
