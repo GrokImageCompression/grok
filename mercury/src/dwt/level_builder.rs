@@ -244,8 +244,8 @@ fn treadle_step(
         support_length: 2,
         downshift,
         rounding_offset,
-        coeffs: coeffs.to_vec(),
-        icoeffs: icoeffs.to_vec(),
+        coeffs,
+        icoeffs,
         kernel_id,
     }
 }
@@ -253,8 +253,8 @@ fn treadle_step(
 /// W5X3 reversible lifting-step table: step 0 = predict {-1/2,-1/2} >>1
 /// round 1, step 1 = update {1/4,1/4} >>2 round 2.
 /// `icoeffs = coeff * (1<<downshift)`.
-pub fn w5x3_draft() -> Vec<StepSpec> {
-    vec![
+pub fn w5x3_draft() -> [StepSpec; 2] {
+    [
         treadle_step(0, 1, 1, [-0.5, -0.5], [-1, -1], KERNEL_W5X3),
         treadle_step(-1, 2, 2, [0.25, 0.25], [1, 1], KERNEL_W5X3),
     ]
@@ -270,12 +270,12 @@ pub fn warp_w5x3_prec(spec: &LevelSpec, prec: SamplePrec) -> Result<Synthesis, D
 
 /// W9X7 irreversible lifting-step table: four float steps, no downshift;
 /// synthesis subtracts these analysis-direction factors.
-pub fn w9x7_draft() -> Vec<StepSpec> {
+pub fn w9x7_draft() -> [StepSpec; 4] {
     const A: f32 = -1.586_134_3;
     const B: f32 = -0.052980118;
     const C: f32 = 0.882_911_1;
     const D: f32 = 0.443_506_87;
-    vec![
+    [
         treadle_step(0, 0, 0, [A, A], [0, 0], KERNEL_W9X7),
         treadle_step(-1, 0, 0, [B, B], [0, 0], KERNEL_W9X7),
         treadle_step(0, 0, 0, [C, C], [0, 0], KERNEL_W9X7),
@@ -294,12 +294,12 @@ pub fn warp_w9x7(spec: &LevelSpec) -> Result<Synthesis, DecodeError> {
 /// [`super::fixed97`]). Same step geometry as [`w9x7_draft`]; the arithmetic
 /// is hardcoded in kernels keyed on `step_idx`, so the coefficient fields
 /// are informational.
-pub fn w9x7_i16_draft() -> Vec<StepSpec> {
+pub fn w9x7_i16_draft() -> [StepSpec; 4] {
     const A: f32 = -1.586_134_3;
     const B: f32 = -0.052980118;
     const C: f32 = 0.882_911_1;
     const D: f32 = 0.443_506_87;
-    vec![
+    [
         treadle_step(0, 0, 0, [A, A], [0, 0], KERNEL_W9X7),
         treadle_step(-1, 0, 0, [B, B], [0, 0], KERNEL_W9X7),
         treadle_step(0, 0, 0, [C, C], [0, 0], KERNEL_W9X7),

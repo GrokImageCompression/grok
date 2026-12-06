@@ -432,8 +432,8 @@ struct LiftingStep {
     extend: u8,
     support_min: i16,
     rounding_offset: i16,
-    coeffs: Vec<f32>,
-    icoeffs: Vec<i32>,
+    coeffs: [f32; 2],
+    icoeffs: [i32; 2],
     reversible: bool,
     kernel_id: u8,
 }
@@ -602,8 +602,8 @@ pub struct StepSpec {
     pub support_length: u8,
     pub downshift: u8,
     pub rounding_offset: i16,
-    pub coeffs: Vec<f32>,
-    pub icoeffs: Vec<i32>,
+    pub coeffs: [f32; 2],
+    pub icoeffs: [i32; 2],
     pub kernel_id: u8,
 }
 
@@ -621,8 +621,8 @@ impl Synthesis {
                 extend: 0,
                 support_min: info.support_min,
                 rounding_offset: info.rounding_offset,
-                coeffs: info.coeffs.clone(),
-                icoeffs: info.icoeffs.clone(),
+                coeffs: info.coeffs,
+                icoeffs: info.icoeffs,
                 reversible: params.reversible,
                 kernel_id: info.kernel_id,
             })
@@ -650,8 +650,8 @@ impl Synthesis {
                     extend: extend as u8,
                     support_min: info.support_min,
                     rounding_offset: info.rounding_offset,
-                    coeffs: info.coeffs.clone(),
-                    icoeffs: info.icoeffs.clone(),
+                    coeffs: info.coeffs,
+                    icoeffs: info.icoeffs,
                     reversible: params.reversible,
                     kernel_id: info.kernel_id,
                 }
