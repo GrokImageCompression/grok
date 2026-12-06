@@ -1348,18 +1348,13 @@ fn dye_row_any_cpu<T: OutputSample>(row: CompRow<'_>, prec: u32, signed: bool, o
             // normalized floats: sample / 2^prec, signed around 0.
             // round_ties_even matches the classic pipeline's NearestInt.
             let sc = (1i64 << prec) as f32;
-            if signed {
-                for (o, &s) in out.iter_mut().zip(r) {
-                    *o = T::from_i32(((s * sc).round_ties_even() as i32).clamp(-dc, mx - dc));
-                }
-            } else {
-                for (o, &s) in out.iter_mut().zip(r) {
-                    *o = T::from_i32(
-                        ((s * sc).round_ties_even() as i32)
-                            .saturating_add(dc)
-                            .clamp(0, mx),
-                    );
-                }
+            let (low, high) = (-dc as f32, (mx - dc) as f32);
+            let offset = if signed { 0 } else { dc };
+            for (o, &s) in out.iter_mut().zip(r) {
+                // rust's saturating `as i32` compiles to one scalar compare per sample
+                let clamped = (s * sc).round_ties_even().clamp(low, high);
+                // SAFETY: decoded samples are finite and clamped is within the i32 range
+                *o = T::from_i32(unsafe { clamped.to_int_unchecked::<i32>() } + offset);
             }
         }
         CompRow::Q13(r) => {
