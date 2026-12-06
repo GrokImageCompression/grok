@@ -64,13 +64,14 @@ namespace grk::t1
         if(_flags == 0)                                                                            \
         {                                                                                          \
           partial = true;                                                                          \
+          /* run-length symbols are mostly MPS, so the predicted branch is faster */               \
           SETCURCTX(curctx, T1_CTXNO_AGG);                                                         \
-          DEC_SYMBOL(d, mqc, curctx, a, c, ct);                                                    \
+          DEC_SYMBOL_BRANCHING(d, mqc, curctx, a, c, ct);                                          \
           if(!d)                                                                                   \
             continue;                                                                              \
           SETCURCTX(curctx, T1_CTXNO_UNI);                                                         \
-          DEC_SYMBOL(runlen, mqc, curctx, a, c, ct);                                               \
-          DEC_SYMBOL(d, mqc, curctx, a, c, ct);                                                    \
+          DEC_SYMBOL_BRANCHING(runlen, mqc, curctx, a, c, ct);                                     \
+          DEC_SYMBOL_BRANCHING(d, mqc, curctx, a, c, ct);                                          \
           runlen = (runlen << 1) | d;                                                              \
           switch(runlen)                                                                           \
           {                                                                                        \

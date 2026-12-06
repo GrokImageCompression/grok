@@ -17,6 +17,8 @@
 
 #pragma once
 
+#include <bit>
+
 const uint32_t A_MIN = 0x8000;
 
 const uint8_t B1_POS = 1;
@@ -350,36 +352,66 @@ const uint8_t red_zone = 6;
  * @param c MQ variable c
  * @param ct MQ variable ct
  */
-#define DEC_SYMBOL(d, mqc, curctx, a, c, ct)    \
-  do                                            \
-  {                                             \
-    uint32_t state = *(curctx);                 \
-    uint32_t qeval = mqc_qeval(state);          \
-    a -= qeval;                                 \
-    uint32_t qeval_shift = qeval << 16;         \
-    if(c < qeval_shift)                         \
-    {                                           \
-      uint32_t mask = (uint32_t)-(a < qeval);   \
-      a = qeval;                                \
-      d = mqc_mps(state) ^ (~mask & 1);         \
-      *curctx = mqc_next(state, ~mask & 1);     \
-      DEC_RENORM(mqc, a, c, ct);                \
-    }                                           \
-    else                                        \
-    {                                           \
-      c -= qeval_shift;                         \
-      if(a < A_MIN)                             \
-      {                                         \
-        uint32_t mask = (uint32_t)-(a < qeval); \
-        d = mqc_mps(state) ^ (mask & 1);        \
-        *curctx = mqc_next(state, mask & 1);    \
-        DEC_RENORM(mqc, a, c, ct);              \
-      }                                         \
-      else                                      \
-      {                                         \
-        d = mqc_mps(state);                     \
-      }                                         \
-    }                                           \
+#define DEC_SYMBOL(d, mqc, curctx, a, c, ct)                                         \
+  do                                                                                 \
+  {                                                                                  \
+    uint32_t state = *(curctx);                                                      \
+    uint32_t qeval = mqc_qeval(state);                                               \
+    a -= qeval;                                                                      \
+    uint32_t qeval_shift = qeval << 16;                                              \
+    uint32_t lower = c < qeval_shift;                                                \
+    uint32_t aBelowQeval = a < qeval;                                                \
+    uint32_t lowerMask = 0U - lower;                                                 \
+    c -= qeval_shift & ~lowerMask;                                                   \
+    a = (qeval & lowerMask) | (a & ~lowerMask);                                      \
+    uint32_t lps = lower ^ aBelowQeval;                                              \
+    d = (uint8_t)((state & 1) ^ lps);                                                \
+    uint32_t renormMask = 0U - (uint32_t)(a < A_MIN);                                \
+    *curctx = (mqc_next(state, lps) & renormMask) | (state & ~renormMask);           \
+    /* a is at least 1 here, and at least A_MIN when no renormalization is needed */ \
+    uint32_t shift = (uint32_t)std::countl_zero(a) - 16;                             \
+    if(shift <= ct)                                                                  \
+    {                                                                                \
+      a <<= shift;                                                                   \
+      c <<= shift;                                                                   \
+      ct = (uint8_t)(ct - shift);                                                    \
+    }                                                                                \
+    else                                                                             \
+    {                                                                                \
+      DEC_RENORM(mqc, a, c, ct);                                                     \
+    }                                                                                \
+  } while(0)
+
+#define DEC_SYMBOL_BRANCHING(d, mqc, curctx, a, c, ct) \
+  do                                                   \
+  {                                                    \
+    uint32_t state = *(curctx);                        \
+    uint32_t qeval = mqc_qeval(state);                 \
+    a -= qeval;                                        \
+    uint32_t qeval_shift = qeval << 16;                \
+    if(c < qeval_shift)                                \
+    {                                                  \
+      uint32_t mask = (uint32_t)-(a < qeval);          \
+      a = qeval;                                       \
+      d = mqc_mps(state) ^ (~mask & 1);                \
+      *curctx = mqc_next(state, ~mask & 1);            \
+      DEC_RENORM(mqc, a, c, ct);                       \
+    }                                                  \
+    else                                               \
+    {                                                  \
+      c -= qeval_shift;                                \
+      if(a < A_MIN)                                    \
+      {                                                \
+        uint32_t mask = (uint32_t)-(a < qeval);        \
+        d = mqc_mps(state) ^ (mask & 1);               \
+        *curctx = mqc_next(state, mask & 1);           \
+        DEC_RENORM(mqc, a, c, ct);                     \
+      }                                                \
+      else                                             \
+      {                                                \
+        d = mqc_mps(state);                            \
+      }                                                \
+    }                                                  \
   } while(0)
 
 ////////////////////////////////////////////////////////////////////

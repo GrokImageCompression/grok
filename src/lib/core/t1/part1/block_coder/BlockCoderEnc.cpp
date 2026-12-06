@@ -626,13 +626,13 @@ void BlockCoder::enc_clnpass(int8_t bpno, int32_t* nmsedec, uint32_t cblksty)
         }
         uint8_t ctxno = T1_CTXNO_AGG;
         curctx = mqc->ctxs + ctxno;
-        mqc_encode_macro(mqc, curctx, a, c, ct, runlen != 4);
+        mqc_encode_branching_macro(mqc, curctx, a, c, ct, runlen != 4);
         if(runlen == 4)
           continue;
         ctxno = T1_CTXNO_UNI;
         curctx = mqc->ctxs + ctxno;
-        mqc_encode_macro(mqc, curctx, a, c, ct, runlen >> 1);
-        mqc_encode_macro(mqc, curctx, a, c, ct, runlen & 1);
+        mqc_encode_branching_macro(mqc, curctx, a, c, ct, runlen >> 1);
+        mqc_encode_branching_macro(mqc, curctx, a, c, ct, runlen & 1);
         switch(runlen)
         {
           case 0:

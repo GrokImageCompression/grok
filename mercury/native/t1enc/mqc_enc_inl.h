@@ -17,6 +17,8 @@
 
 #pragma once
 
+#include <bit>
+
 #define BYPASS_CT_INIT 0xFF
 
 /**
@@ -93,8 +95,33 @@
     } while((a_ & 0x8000) == 0);            \
   }
 
+#define mqc_encode_macro(mqc, curctx, a, c, ct, d)                                    \
+  {                                                                                   \
+    uint32_t state = *(curctx);                                                       \
+    uint32_t qeval = state & 0xFFFFU;                                                 \
+    uint32_t lps = ((state >> 31) ^ (uint32_t)(d)) & 1U;                              \
+    a -= qeval;                                                                       \
+    uint32_t aBelowQeval = a < qeval;                                                 \
+    uint32_t addQevalMask = 0U - (aBelowQeval ^ lps ^ 1U);                            \
+    c += qeval & addQevalMask;                                                        \
+    a = (a & addQevalMask) | (qeval & ~addQevalMask);                                 \
+    uint32_t renormMask = 0U - (uint32_t)(a < 0x8000);                                \
+    *curctx = (mqc_next(state, lps) & renormMask) | (state & ~renormMask);            \
+    /* a is at least 1 here, and at least 0x8000 when no renormalization is needed */ \
+    uint32_t shift = (uint32_t)std::countl_zero(a) - 16;                              \
+    if(shift < ct)                                                                    \
+    {                                                                                 \
+      a <<= shift;                                                                    \
+      c <<= shift;                                                                    \
+      ct = (uint8_t)(ct - shift);                                                     \
+    }                                                                                 \
+    else                                                                              \
+    {                                                                                 \
+      mqc_renorme_macro(mqc, a, c, ct);                                               \
+    }                                                                                 \
+  }
 // the state's mps in bit 31 makes one test cover both an lps and an mps that needs renormalizing
-#define mqc_encode_macro(mqc, curctx, a, c, ct, d)                     \
+#define mqc_encode_branching_macro(mqc, curctx, a, c, ct, d)           \
   {                                                                    \
     uint32_t state = *(curctx);                                        \
     uint32_t lpsQeval = (((uint32_t)(d) << 31) ^ state) & 0x8000FFFFU; \

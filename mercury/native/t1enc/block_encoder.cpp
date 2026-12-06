@@ -373,15 +373,15 @@ int32_t BlockEncoder::enc_clnpass(int8_t bpno)
                                (uint32_t)datap[2 * stride] | (uint32_t)datap[3 * stride])
                               << shift;
         curctx = mqc->ctxs + T1_CTXNO_AGG;
-        mqc_encode_macro(mqc, curctx, a, c, ct, columnBits >> 31);
+        mqc_encode_branching_macro(mqc, curctx, a, c, ct, columnBits >> 31);
         if(!(columnBits >> 31))
           continue;
         uint8_t runlen = 0;
         while(!(((uint32_t)datap[runlen * stride] << shift) >> 31))
           ++runlen;
         curctx = mqc->ctxs + T1_CTXNO_UNI;
-        mqc_encode_macro(mqc, curctx, a, c, ct, runlen >> 1);
-        mqc_encode_macro(mqc, curctx, a, c, ct, runlen & 1);
+        mqc_encode_branching_macro(mqc, curctx, a, c, ct, runlen >> 1);
+        mqc_encode_branching_macro(mqc, curctx, a, c, ct, runlen & 1);
         switch(runlen)
         {
           case 0:

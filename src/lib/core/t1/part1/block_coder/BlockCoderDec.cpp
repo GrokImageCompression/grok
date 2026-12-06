@@ -327,16 +327,16 @@ void BlockCoder::dec_refpass(int8_t bpno)
           SETCURCTX(curctx, T1_CTXNO_AGG);                                                         \
         B1:                                                                                        \
           DEC_PASS_CLN_BACKUP(B1_POS);                                                             \
-          DEC_SYMBOL(d, mqc, curctx, a, c, ct);                                                    \
+          DEC_SYMBOL_BRANCHING(d, mqc, curctx, a, c, ct);                                          \
           if(!d)                                                                                   \
             continue;                                                                              \
           SETCURCTX(curctx, T1_CTXNO_UNI);                                                         \
         B2:                                                                                        \
           DEC_PASS_CLN_BACKUP(B2_POS);                                                             \
-          DEC_SYMBOL(runlen, mqc, curctx, a, c, ct);                                               \
+          DEC_SYMBOL_BRANCHING(runlen, mqc, curctx, a, c, ct);                                     \
         B3:                                                                                        \
           DEC_PASS_CLN_BACKUP(B3_POS);                                                             \
-          DEC_SYMBOL(d, mqc, curctx, a, c, ct);                                                    \
+          DEC_SYMBOL_BRANCHING(d, mqc, curctx, a, c, ct);                                          \
           runlen = (runlen << 1) | d;                                                              \
           switch(runlen)                                                                           \
           {                                                                                        \
@@ -425,14 +425,14 @@ void BlockCoder::dec_refpass(int8_t bpno)
           partial = true;                                                                          \
           SETCURCTX(curctx, T1_CTXNO_AGG);                                                         \
         B1:                                                                                        \
-          DEC_SYMBOL(d, mqc, curctx, a, c, ct);                                                    \
+          DEC_SYMBOL_BRANCHING(d, mqc, curctx, a, c, ct);                                          \
           if(!d)                                                                                   \
             continue;                                                                              \
           SETCURCTX(curctx, T1_CTXNO_UNI);                                                         \
         B2:                                                                                        \
-          DEC_SYMBOL(runlen, mqc, curctx, a, c, ct);                                               \
+          DEC_SYMBOL_BRANCHING(runlen, mqc, curctx, a, c, ct);                                     \
         B3:                                                                                        \
-          DEC_SYMBOL(d, mqc, curctx, a, c, ct);                                                    \
+          DEC_SYMBOL_BRANCHING(d, mqc, curctx, a, c, ct);                                          \
           runlen = (runlen << 1) | d;                                                              \
           switch(runlen)                                                                           \
           {                                                                                        \

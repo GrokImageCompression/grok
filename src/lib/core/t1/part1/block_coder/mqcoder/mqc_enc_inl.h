@@ -17,6 +17,8 @@
 
 #pragma once
 
+#include <bit>
+
 #define BYPASS_CT_INIT 0xFF
 
 /**
@@ -137,12 +139,41 @@
       mqc_codemps_macro(mqc, curctx, a, c, ct) else mqc_codelps_macro(mqc, curctx, a, c, ct) \
   }
 #else
-#define mqc_encode_macro(mqc, curctx, a, c, ct, d) \
-  {                                                \
-    if(mqc_mps(*curctx) == (d))                    \
-      mqc_codemps_macro(mqc, curctx, a, c, ct);    \
-    else                                           \
-      mqc_codelps_macro(mqc, curctx, a, c, ct);    \
+#define mqc_encode_macro(mqc, curctx, a, c, ct, d)                                    \
+  {                                                                                   \
+    uint32_t state = *(curctx);                                                       \
+    uint32_t qeval = mqc_qeval(state);                                                \
+    uint32_t lps = (uint32_t)(mqc_mps(state) != (d));                                 \
+    a -= qeval;                                                                       \
+    uint32_t aBelowQeval = a < qeval;                                                 \
+    uint32_t addQevalMask = 0U - (aBelowQeval ^ lps ^ 1U);                            \
+    c += qeval & addQevalMask;                                                        \
+    a = (a & addQevalMask) | (qeval & ~addQevalMask);                                 \
+    uint32_t renormMask = 0U - (uint32_t)(a < 0x8000);                                \
+    *curctx = (mqc_next(state, lps) & renormMask) | (state & ~renormMask);            \
+    /* a is at least 1 here, and at least 0x8000 when no renormalization is needed */ \
+    uint32_t shift = (uint32_t)std::countl_zero(a) - 16;                              \
+    if(shift < ct)                                                                    \
+    {                                                                                 \
+      a <<= shift;                                                                    \
+      c <<= shift;                                                                    \
+      ct = (uint8_t)(ct - shift);                                                     \
+    }                                                                                 \
+    else                                                                              \
+    {                                                                                 \
+      mqc_renorme_macro(mqc, a, c, ct);                                               \
+    }                                                                                 \
+  }
+#endif
+#ifdef PLUGIN_DEBUG_ENCODE
+#define mqc_encode_branching_macro mqc_encode_macro
+#else
+#define mqc_encode_branching_macro(mqc, curctx, a, c, ct, d) \
+  {                                                          \
+    if(mqc_mps(*curctx) == (d))                              \
+      mqc_codemps_macro(mqc, curctx, a, c, ct);              \
+    else                                                     \
+      mqc_codelps_macro(mqc, curctx, a, c, ct);              \
   }
 #endif
 #define mqc_bypass_enc_macro(mqc, c, ct, d)                                 \
