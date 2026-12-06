@@ -575,6 +575,7 @@ fn assemble_plan(
     let stream_packets = !params.is_null() && unsafe { (*params).stream_packets };
     let fetch_in_feed = !params.is_null() && unsafe { (*params).fetch_in_feed };
     let single_tile = header.siz.tiles_across() * header.siz.tiles_down() == 1;
+    let reduced_tiles = fetch_window && reduce > 0 && !single_tile;
     let plt = match plt {
         PltUse::Ignore => PltUse::Ignore,
         _ if stream_packets && single_tile => PltUse::Streamed,
@@ -584,10 +585,18 @@ fn assemble_plan(
                 fetch_threads: fetch_threads as usize,
             }
         }
-        PltUse::Parallel(threads) if window_cuts_a_tile => PltUse::FetchedParallel {
-            threads,
-            fetch_threads: fetch_threads as usize,
-        },
+        PltUse::Parallel(threads) if window_cuts_a_tile || reduced_tiles => {
+            PltUse::FetchedParallel {
+                threads,
+                fetch_threads: fetch_threads as usize,
+            }
+        }
+        PltUse::InOrder if !single_tile && (window_cuts_a_tile || reduced_tiles) => {
+            PltUse::FetchedParallel {
+                threads: 1,
+                fetch_threads: fetch_threads as usize,
+            }
+        }
         plt => plt,
     };
     let r = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
@@ -654,7 +663,7 @@ fn assemble_plan(
                 }
                 None => {}
             }
-            if !window_cuts_a_tile {
+            if !window_cuts_a_tile && !reduced_tiles {
                 return Box::into_raw(Box::new(MercuryPlan {
                     plan,
                     src,

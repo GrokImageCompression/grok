@@ -23,6 +23,7 @@
 #include <windows.h>
 #else
 #include <fcntl.h>
+#include <sys/stat.h>
 #include <unistd.h>
 #endif
 #include <atomic>
@@ -367,6 +368,24 @@ namespace
     return 1;
   }
 } // namespace
+#else
+namespace
+{
+  // mercury read_at contract: nonzero on success, 0 on failure
+  int32_t fdReadAt(void* ctx, uint8_t* buf, uint64_t off, uint64_t len)
+  {
+    int fd = *static_cast<int*>(ctx);
+    uint64_t done = 0;
+    while(done < len)
+    {
+      ssize_t got = pread(fd, buf + done, (size_t)(len - done), (off_t)(off + done));
+      if(got <= 0)
+        return 0;
+      done += (uint64_t)got;
+    }
+    return 1;
+  }
+} // namespace
 #endif
 
 namespace
@@ -397,9 +416,6 @@ namespace
     uint64_t size = 0;
   };
 
-  // reduce 2 PHR1B regions read 291 MB in 256 KB chunks, 573 MB in 1 MB chunks, 2059 MB whole
-  constexpr uint64_t TILE_CHUNK_BYTES = 256 << 10;
-
   struct TileBytes
   {
     struct Span
@@ -407,12 +423,9 @@ namespace
       uint64_t fileOffset;
       uint64_t length;
       uint64_t bufferOffset;
-      uint64_t firstChunk;
     };
     std::vector<Span> spans;
     std::unique_ptr<uint8_t[]> bytes;
-    std::unique_ptr<std::atomic<bool>[]> chunkRead;
-    std::mutex chunkMutex;
     ReadSource source;
     std::atomic<uint64_t>& bufferedBytes;
     uint64_t reserved;
@@ -422,25 +435,6 @@ namespace
     ~TileBytes()
     {
       bufferedBytes -= reserved;
-    }
-    bool readChunks(const Span& span, uint64_t from, uint64_t to)
-    {
-      for(uint64_t chunk = from / TILE_CHUNK_BYTES; chunk * TILE_CHUNK_BYTES < to; ++chunk)
-      {
-        auto& read = chunkRead[span.firstChunk + chunk];
-        if(read.load(std::memory_order_acquire))
-          continue;
-        std::lock_guard<std::mutex> lock(chunkMutex);
-        if(read.load(std::memory_order_relaxed))
-          continue;
-        uint64_t start = chunk * TILE_CHUNK_BYTES;
-        uint64_t length = std::min(TILE_CHUNK_BYTES, span.length - start);
-        if(!source.read(source.ctx, bytes.get() + span.bufferOffset + start,
-                        span.fileOffset + start, length))
-          return false;
-        read.store(true, std::memory_order_release);
-      }
-      return true;
     }
   };
 
@@ -455,10 +449,7 @@ namespace
       const auto& span = *(after - 1);
       if(off + len <= span.fileOffset + span.length)
       {
-        uint64_t from = off - span.fileOffset;
-        if(!self->readChunks(span, from, from + len))
-          return 0;
-        memcpy(buf, self->bytes.get() + span.bufferOffset + from, (size_t)len);
+        memcpy(buf, self->bytes.get() + span.bufferOffset + (off - span.fileOffset), (size_t)len);
         return 1;
       }
     }
@@ -565,6 +556,7 @@ namespace
     uint16_t tileY = 0;
     // decode window of this tile on the full resolution canvas
     Rect32 window;
+    bool needsWholeTile = false;
     std::vector<MercuryTlmEntry> parts;
     bool charted = false;
     MercuryPlan* plan = nullptr;
@@ -777,10 +769,8 @@ namespace
         return nullptr;
       }
       auto tileBytes = std::make_unique<TileBytes>(source, bufferedTileBytes, total);
-      // full-resolution callback decodes ran 3-29% slower in chunks than in whole spans
-      const bool readWholeSpans = reduce == 0;
       // page faults inside streamReadAt's mutex made warm full decodes 4-11% slower
-      tileBytes->bytes.reset(readWholeSpans ? new uint8_t[total]() : new uint8_t[total]);
+      tileBytes->bytes.reset(new uint8_t[total]());
       uint64_t bufferOffset = 0;
       auto& spans = tileBytes->spans;
       for(const auto& part : parts)
@@ -788,23 +778,13 @@ namespace
         if(!spans.empty() && spans.back().fileOffset + spans.back().length == part.offset)
           spans.back().length += part.length;
         else
-          spans.push_back({part.offset, part.length, bufferOffset, 0});
+          spans.push_back({part.offset, part.length, bufferOffset});
         bufferOffset += part.length;
       }
-      uint64_t chunks = 0;
-      for(auto& span : spans)
-      {
-        span.firstChunk = chunks;
-        chunks += (span.length + TILE_CHUNK_BYTES - 1) / TILE_CHUNK_BYTES;
-      }
-      if(readWholeSpans)
-        for(const auto& span : spans)
-          if(!source.read(source.ctx, tileBytes->bytes.get() + span.bufferOffset, span.fileOffset,
-                          span.length))
-            throw std::runtime_error("tile-part read failed");
-      tileBytes->chunkRead.reset(new std::atomic<bool>[chunks]);
-      for(uint64_t chunk = 0; chunk < chunks; ++chunk)
-        tileBytes->chunkRead[chunk].store(readWholeSpans, std::memory_order_relaxed);
+      for(const auto& span : spans)
+        if(!source.read(source.ctx, tileBytes->bytes.get() + span.bufferOffset, span.fileOffset,
+                        span.length))
+          throw std::runtime_error("tile-part read failed");
       return tileBytes;
     }
 
@@ -818,7 +798,7 @@ namespace
       params.win_y0 = tile.window.y0;
       params.win_x1 = tile.window.x1;
       params.win_y1 = tile.window.y1;
-      if(tileByteSource)
+      if(tileByteSource && tile.needsWholeTile)
       {
         try
         {
@@ -2032,9 +2012,8 @@ bool mercuryFastPath(CodeStreamDecompress& cs)
       MFP_BAIL(streamFail);
     memReader.size = len;
   }
-  // tiled images read regions through a file descriptor 2-4% slower when runs are fetched
   // full-resolution HiRISE regions use 21% more peak RSS when runs are fetched
-  const bool fetchFromPath = readers->fromPath && singleTile && mparams.reduce > 0;
+  const bool fetchFromPath = readers->fromPath && (!singleTile || mparams.reduce > 0);
   mparams.fetch_window = fetchFromPath || readers->streamReader.stream != nullptr;
   // tiled images already fetch concurrently across tile tasks
   if(singleTile && (fetchFromPath || readers->streamReader.concurrent))
@@ -2083,11 +2062,25 @@ bool mercuryFastPath(CodeStreamDecompress& cs)
     state->success = &cs.success_;
     Rect16 slated = cs.tilesToDecompress_.getSlatedTileRect();
     state->numTileCols = cs.cp_.t_grid_width_;
-    auto& streamReader = state->readers->streamReader;
+    auto& readers = *state->readers;
     // the one tile of a single-tile image is the whole code stream
-    if(streamReader.stream && cs.cp_.t_grid_width_ * cs.cp_.t_grid_height_ > 1)
+    const bool tiled = cs.cp_.t_grid_width_ * cs.cp_.t_grid_height_ > 1;
+    // per code block segment reads from a path ran TCI 2.5x slower on windows than whole tiles
+#if defined(_WIN32)
+    if(tiled && readers.fromPath)
+      state->tileByteSource =
+          ReadSource{win32ReadAt, &readers.win32reader, readers.win32reader.size()};
+#else
+    struct stat pathStat;
+    if(tiled && readers.fromPath && fstat(readers.fd, &pathStat) != 0)
+      MFP_BAIL("fstat failed");
+    if(tiled && readers.fromPath)
+      state->tileByteSource = ReadSource{fdReadAt, &readers.fd, (uint64_t)pathStat.st_size};
+#endif
+    if(tiled && readers.streamReader.stream)
       // streamReadAt takes one mutex per read
-      state->tileByteSource = ReadSource{streamReadAt, &streamReader, streamReader.size};
+      state->tileByteSource =
+          ReadSource{streamReadAt, &readers.streamReader, readers.streamReader.size};
     state->tileX0 = slated.x0;
     state->tileX1 = slated.x1;
     state->tileY0 = slated.y0;
@@ -2100,6 +2093,7 @@ bool mercuryFastPath(CodeStreamDecompress& cs)
     // only the swath copy and imageForTile read these tile images
     if(multiTile && !state->keepReleasedTiles)
       state->tileSamples = narrowestTileSamples(img);
+    const GrkImage* canvas = cs.headerImage_;
     for(uint16_t ty = slated.y0; ty < slated.y1; ty++)
       for(uint16_t tx = slated.x0; tx < slated.x1; tx++)
       {
@@ -2112,6 +2106,12 @@ bool mercuryFastPath(CodeStreamDecompress& cs)
                               (uint32_t)std::max<uint64_t>(ty0, img->y0),
                               (uint32_t)std::min<uint64_t>(tx0 + cs.cp_.t_width_, img->x1),
                               (uint32_t)std::min<uint64_t>(ty0 + cs.cp_.t_height_, img->y1));
+        const Rect32 tileOnCanvas((uint32_t)std::max<uint64_t>(tx0, canvas->x0),
+                                  (uint32_t)std::max<uint64_t>(ty0, canvas->y0),
+                                  (uint32_t)std::min<uint64_t>(tx0 + cs.cp_.t_width_, canvas->x1),
+                                  (uint32_t)std::min<uint64_t>(ty0 + cs.cp_.t_height_, canvas->y1));
+        // whole-tile reads made cold TCI regions 2.9x slower on windows
+        tile->needsWholeTile = dec.reduce_ == 0 && tile->window == tileOnCanvas;
         state->tiles.push_back(std::move(tile));
       }
     if(state->tiles.empty())

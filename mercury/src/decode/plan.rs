@@ -917,8 +917,15 @@ pub fn draft(
         if e.length < 14 {
             return Err(DecodeError::Logic("plan: TLM tile-part too short".into()));
         }
-        let mut sot = [0u8; 12];
-        file.draw_at(&mut sot, e.offset).map_err(io_snag)?;
+        // page caches read whole 4 KB pages, so a read ending on a page boundary costs no extra disk reads
+        let head_end = (e.offset + 256)
+            .next_multiple_of(4096)
+            .min(e.offset + e.length)
+            .min(codestream_end)
+            .max(e.offset + 12);
+        let mut head = vec![0u8; (head_end - e.offset) as usize];
+        file.draw_at(&mut head, e.offset).map_err(io_snag)?;
+        let sot = &head[..12];
         if u16::from_be_bytes([sot[0], sot[1]]) != 0xFF90
             || u16::from_be_bytes([sot[4], sot[5]]) != e.tile
         {
@@ -929,6 +936,7 @@ pub fn draft(
         }
         let seg = comb_tile_part(
             file,
+            &head,
             codestream_end,
             e.offset,
             e.length,
@@ -1230,16 +1238,25 @@ struct TilePartMarkerSinks<'a> {
 /// means a truncated (or lying) stream, and those bytes do not exist.
 fn comb_tile_part(
     file: &dyn ReadAt,
+    head: &[u8],
     codestream_end: u64,
     sot_pos: u64,
     psot: u64,
     tile_part_index: u8,
     mut sinks: TilePartMarkerSinks,
 ) -> Result<(u64, u64), DecodeError> {
+    let draw = |buf: &mut [u8], off: u64| -> Result<(), DecodeError> {
+        let from = (off - sot_pos) as usize;
+        match head.get(from..from + buf.len()) {
+            Some(bytes) => buf.copy_from_slice(bytes),
+            None => file.draw_at(buf, off).map_err(io_snag)?,
+        }
+        Ok(())
+    };
     let mut mp = sot_pos + 12;
     loop {
         let mut m = [0u8; 4];
-        file.draw_at(&mut m, mp).map_err(io_snag)?;
+        draw(&mut m, mp)?;
         let code = u16::from_be_bytes([m[0], m[1]]);
         if code == 0xFF93 {
             mp += 2;
@@ -1271,7 +1288,7 @@ fn comb_tile_part(
                 )));
             }
             let mut payload = vec![0u8; (l - 2) as usize];
-            file.draw_at(&mut payload, mp + 4).map_err(io_snag)?;
+            draw(&mut payload, mp + 4)?;
             sink.push((code, payload));
         }
         if code == 0xFF5F {
@@ -1281,14 +1298,14 @@ fn comb_tile_part(
                 ));
             }
             let mut payload = vec![0u8; (l - 2) as usize];
-            file.draw_at(&mut payload, mp + 4).map_err(io_snag)?;
+            draw(&mut payload, mp + 4)?;
             sinks.progression_changes.push((tile_part_index, payload));
         }
         // PLT (A.7.1): Zplt byte then comma-coded packet lengths.
         if code == 0xFF58 && l >= 3 {
             if let Some(sink) = sinks.packet_lengths.as_deref_mut() {
                 let mut payload = vec![0u8; (l - 2) as usize];
-                file.draw_at(&mut payload, mp + 4).map_err(io_snag)?;
+                draw(&mut payload, mp + 4)?;
                 let lengths = payload.split_off(1);
                 sink.push((payload[0], lengths));
             }
@@ -1622,7 +1639,10 @@ fn comb_tile(
     }
     let walk = &pkts[..walk_len];
     // PLT lengths give every packet's start, so precincts parse independently
-    let fetched = match plt.filter(|lengths| plt_use.threads() > 1 && lengths.len() >= walk.len()) {
+    let fetches = matches!(plt_use, PltUse::FetchedParallel { .. });
+    let fetched = match plt
+        .filter(|lengths| (fetches || plt_use.threads() > 1) && lengths.len() >= walk.len())
+    {
         Some(lengths) => {
             comb_packets_in_parallel(&tile, walk, lengths, &contributes, &mut comps, plt_use)?
         }
