@@ -563,6 +563,11 @@ fn assemble_plan(
     } else {
         unsafe { (*params).fetch_threads }
     };
+    let host_threads = if params.is_null() {
+        0
+    } else {
+        unsafe { (*params).host_threads }
+    };
     let window_cuts_a_tile = fetch_window
         && window.is_some_and(|window| {
             let tiles = header.siz.tiles_across() * header.siz.tiles_down();
@@ -593,7 +598,7 @@ fn assemble_plan(
         }
         PltUse::InOrder if !single_tile && (window_cuts_a_tile || reduced_tiles) => {
             PltUse::FetchedParallel {
-                threads: 1,
+                threads: if host_threads == 1 { 0 } else { 1 },
                 fetch_threads: fetch_threads as usize,
             }
         }
@@ -729,6 +734,7 @@ pub struct MercuryDecodeParams {
     /// start; 0 and 1 parse on the calling thread.
     pub plan_threads: u32,
     pub fetch_threads: u32,
+    pub host_threads: u32,
     pub stream_packets: bool,
     pub fetch_in_feed: bool,
 }

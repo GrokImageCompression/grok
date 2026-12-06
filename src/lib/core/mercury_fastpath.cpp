@@ -1916,6 +1916,7 @@ bool mercuryFastPath(CodeStreamDecompress& cs)
   if(singleTile)
     mparams.plan_threads = static_cast<uint32_t>(TFSingleton::num_threads());
   const uint32_t cores = static_cast<uint32_t>(TFSingleton::num_threads());
+  mparams.host_threads = cores;
   // at 16 code blocks per slice one 2048 tile decodes on about 4 cores
   // one-block slices made TCI full resolution regions 9% slower and HiRISE ones 8 to 22% faster
   if(cs.tilesToDecompress_.getSlatedTileRect().area() < cores)

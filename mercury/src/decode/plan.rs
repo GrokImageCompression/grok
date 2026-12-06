@@ -2464,6 +2464,21 @@ fn comb_claims_in_parallel(
     mut record: impl FnMut(usize, &[PrecBand], &CombedPacket) -> Result<(), DecodeError>,
 ) -> Result<(), DecodeError> {
     let groups = claims.groups;
+    if threads == 0 {
+        let mut win = StreamWin::warp(tile.file).map_err(io_snag)?;
+        for chunk in groups.chunks(PRECINCTS_PER_CLAIM) {
+            let claim = PrecinctClaim {
+                groups: chunk,
+                ..*claims
+            };
+            for (prec_bands, packets) in &comb_claim(tile, &mut win, &claim)? {
+                for (i, combed) in packets {
+                    record(*i as usize, prec_bands, combed)?;
+                }
+            }
+        }
+        return Ok(());
+    }
     let next_claim = AtomicUsize::new(0);
     let abort = AtomicBool::new(false);
     let threads = threads

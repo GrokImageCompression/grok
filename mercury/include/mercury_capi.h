@@ -207,6 +207,8 @@ typedef struct MercuryDecodeParams
   /* threads that read the merged runs of a fetch_window decode, 0 and 1 read
    * them on the calling thread, more than one needs a concurrent read_at */
   uint32_t fetch_threads;
+  /* threads the host decodes on, 1 parses tiled packet headers on the calling thread */
+  uint32_t host_threads;
   bool stream_packets;
   /* host runs the returned feed with mercury_feed_run */
   bool fetch_in_feed;
