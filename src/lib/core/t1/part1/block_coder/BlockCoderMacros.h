@@ -184,12 +184,16 @@ namespace grk::t1
   {                                                                                                \
     if((flags & ((T1_SIGMA_THIS | T1_PI_THIS) << (ci))) == (T1_SIGMA_THIS << (ci)))                \
     {                                                                                              \
-      uint8_t ctxno = GETCTXNO_MAG(flags >> (ci));                                                 \
+      int32_t sample = (data)[ciorig * dataStride];                                                \
+      uint32_t magnitude = (uint32_t)(sample < 0 ? -sample : sample);                              \
+      /* samples refined in an earlier bit plane have magnitude at least 4 << bpno */              \
+      uint8_t ctxno =                                                                              \
+          (uint8_t)(T1_CTXNO_MAG +                                                                 \
+                    ((magnitude >> bpno) >= 4 ? 2 : !!((flags) & (T1_SIGMA_NEIGHBOURS << (ci))))); \
       SETCURCTX(curctx, ctxno);                                                                    \
       uint8_t v;                                                                                   \
       DEC_SYMBOL(v, mqc, curctx, a, c, ct);                                                        \
-      (data)[ciorig * dataStride] += (v ^ ((data)[ciorig * dataStride] < 0)) ? poshalf : -poshalf; \
-      flags |= T1_MU_THIS << (ci);                                                                 \
+      (data)[ciorig * dataStride] = sample + ((v ^ (sample < 0)) ? poshalf : -poshalf);            \
     }                                                                                              \
   } while(0)
 
@@ -208,7 +212,6 @@ namespace grk::t1
           DEC_PASS_REF_STEP(_flags, dataPtr, w_, 1, 3);                  \
           DEC_PASS_REF_STEP(_flags, dataPtr, w_, 2, 6);                  \
           DEC_PASS_REF_STEP(_flags, dataPtr, w_, 3, 9);                  \
-          *flagsPtr = _flags;                                            \
         }                                                                \
       }                                                                  \
     }                                                                    \
@@ -218,7 +221,6 @@ namespace grk::t1
         {                                                                \
           _flags = *flagsPtr;                                            \
           DEC_PASS_REF_STEP(_flags, dataPtr + j * w_, 0, j, j * 3);      \
-          *flagsPtr = _flags;                                            \
         }                                                                \
     POP_MQC();                                                           \
   }

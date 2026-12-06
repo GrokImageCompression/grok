@@ -637,7 +637,6 @@ void BlockCoder::dec_sigpass_diff_final(int8_t bpno, uint8_t passno, uint8_t pas
         B4:                                                              \
           DEC_PASS_BACKUP(coder, B4_POS);                                \
           DEC_PASS_REF_STEP(_flags, dataPtr, w_, 3, 9);                  \
-          *flagsPtr = _flags;                                            \
         }                                                                \
       }                                                                  \
     }                                                                    \
@@ -649,7 +648,6 @@ void BlockCoder::dec_sigpass_diff_final(int8_t bpno, uint8_t passno, uint8_t pas
         B5:                                                              \
           DEC_PASS_BACKUP(coder, B5_POS);                                \
           DEC_PASS_REF_STEP(_flags, dataPtr + j * w_, 0, j, j * 3);      \
-          *flagsPtr = _flags;                                            \
         }                                                                \
     POP_MQC();                                                           \
   }
@@ -673,7 +671,6 @@ void BlockCoder::dec_sigpass_diff_final(int8_t bpno, uint8_t passno, uint8_t pas
           DEC_PASS_REF_STEP(_flags, dataPtr, w_, 2, 6);                  \
         B4:                                                              \
           DEC_PASS_REF_STEP(_flags, dataPtr, w_, 3, 9);                  \
-          *flagsPtr = _flags;                                            \
         }                                                                \
       }                                                                  \
     }                                                                    \
@@ -684,7 +681,6 @@ void BlockCoder::dec_sigpass_diff_final(int8_t bpno, uint8_t passno, uint8_t pas
           _flags = *flagsPtr;                                            \
         B5:                                                              \
           DEC_PASS_REF_STEP(_flags, dataPtr + j * w_, 0, j, j * 3);      \
-          *flagsPtr = _flags;                                            \
         }                                                                \
     POP_MQC();                                                           \
   }
