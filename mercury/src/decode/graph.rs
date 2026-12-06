@@ -1232,7 +1232,13 @@ fn launch_sink(
     let nty = plan.siz.tiles_down() as usize;
     let mut tiles = std::collections::VecDeque::from(std::mem::take(&mut plan.tiles));
     let mut tile_rows: Vec<Vec<TilePlan>> = (0..nty)
-        .map(|_| tiles.drain(..ntx).flatten().collect::<Vec<TilePlan>>())
+        .map(|_| {
+            tiles
+                .drain(..ntx)
+                .flatten()
+                .map(|tile| *tile)
+                .collect::<Vec<TilePlan>>()
+        })
         .filter(|row| !row.is_empty())
         .collect();
     if tile_rows.len() != 1 {
@@ -1291,7 +1297,7 @@ fn weave_sink(
     let mut tiles = std::collections::VecDeque::from(std::mem::take(&mut plan.tiles));
     let mut emitted = vec![0u64; plan.siz.comp_count()];
     for _ty in 0..nty {
-        let row_tiles: Vec<TilePlan> = tiles.drain(..ntx).flatten().collect();
+        let row_tiles: Vec<TilePlan> = tiles.drain(..ntx).flatten().map(|tile| *tile).collect();
         // A tile row the decode window misses entirely was never parsed and
         // is never decoded.
         if row_tiles.is_empty() {

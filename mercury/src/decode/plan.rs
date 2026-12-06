@@ -345,7 +345,7 @@ pub struct DecodePlan {
     pub comp_dims: Vec<Dims>,
     /// Tiles in raster order (index = ty * tiles_across + tx). None when the
     /// decode window misses the tile: nothing of it was parsed.
-    pub tiles: Vec<Option<TilePlan>>,
+    pub tiles: Vec<Option<Box<TilePlan>>>,
     pub cod: CodParams,
     pub siz: SizParams,
     /// Resolutions skipped from the top (0 = full resolution).
@@ -889,19 +889,20 @@ pub fn draft(
             intersects(&w, &hdr.siz.tile_rect(t))
         })
         .collect();
+    let window_tiles: Vec<usize> = (0..num_tiles).filter(|&t| tile_in_window[t]).collect();
 
-    // --- collect each decoded tile's packet-data segments ---
-    let mut tile_segs: Vec<Vec<(u64, u64)>> = vec![Vec::new(); num_tiles];
+    // --- collect each decoded tile's packet-data segments, indexed like window_tiles ---
+    let mut tile_segs: Vec<Vec<(u64, u64)>> = vec![Vec::new(); window_tiles.len()];
     // Raw PLT payloads per tile: (Zplt, comma-coded length bytes).
-    let mut tile_plt: Vec<Vec<(u8, Vec<u8>)>> = vec![Vec::new(); num_tiles];
+    let mut tile_plt: Vec<Vec<(u8, Vec<u8>)>> = vec![Vec::new(); window_tiles.len()];
     // Each tile's first tile-part header's COD/COC/QCD/QCC segments, in header
     // order: (marker code, payload after Lmar).
-    let mut tile_styles: Vec<Vec<(u16, Vec<u8>)>> = vec![Vec::new(); num_tiles];
-    let mut tile_pocs: Vec<Vec<(u8, Vec<u8>)>> = vec![Vec::new(); num_tiles];
+    let mut tile_styles: Vec<Vec<(u16, Vec<u8>)>> = vec![Vec::new(); window_tiles.len()];
+    let mut tile_pocs: Vec<Vec<(u8, Vec<u8>)>> = vec![Vec::new(); window_tiles.len()];
     // A tile's coding style has to be known before its first packet, so only
     // the tile-part that opens a tile may carry those markers. TPsot names it,
     // but streams with a wrong TPsot decode anyway, so stream order decides.
-    let mut tile_opened = vec![false; num_tiles];
+    let mut tile_opened = vec![false; window_tiles.len()];
     let walked_parts;
     let parts = if hdr.tlm.is_empty() {
         walked_parts = chart_tile_parts(file, hdr, &tile_in_window)?;
@@ -917,9 +918,9 @@ pub fn draft(
                 e.tile
             )));
         }
-        if !tile_in_window[t] {
+        let Ok(slot) = window_tiles.binary_search(&t) else {
             continue;
-        }
+        };
         if e.length < 14 {
             return Err(DecodeError::Logic("plan: TLM tile-part too short".into()));
         }
@@ -948,32 +949,29 @@ pub fn draft(
             e.length,
             sot[10],
             TilePartMarkerSinks {
-                packet_lengths: (plt_use != PltUse::Ignore).then(|| &mut tile_plt[t]),
-                coding_parameters: (!std::mem::replace(&mut tile_opened[t], true))
-                    .then(|| &mut tile_styles[t]),
-                progression_changes: &mut tile_pocs[t],
+                packet_lengths: (plt_use != PltUse::Ignore).then(|| &mut tile_plt[slot]),
+                coding_parameters: (!std::mem::replace(&mut tile_opened[slot], true))
+                    .then(|| &mut tile_styles[slot]),
+                progression_changes: &mut tile_pocs[slot],
             },
         )?;
-        tile_segs[t].push(seg);
+        tile_segs[slot].push(seg);
     }
 
     // --- per-tile plans ---
     let main_cod = Arc::new(hdr.cod.clone());
     let mut win = StreamWin::warp(file).map_err(io_snag)?;
-    let mut tiles: Vec<Option<TilePlan>> = Vec::with_capacity(num_tiles);
+    let mut tiles: Vec<Option<Box<TilePlan>>> = (0..num_tiles).map(|_| None).collect();
     let mut fetched: Vec<FetchedRun> = Vec::new();
     let mut feed: Option<TileFeed> = None;
-    for (t, segs) in tile_styles.iter().enumerate() {
-        if !tile_in_window[t] {
-            tiles.push(None);
-            continue;
-        }
+    for (slot, &t) in window_tiles.iter().enumerate() {
+        let segs = &tile_styles[slot];
         let tile_quant_override: Vec<QcdParams>;
-        let (cod, tile_quant) = if segs.is_empty() && tile_pocs[t].is_empty() {
+        let (cod, tile_quant) = if segs.is_empty() && tile_pocs[slot].is_empty() {
             (Arc::clone(&main_cod), quant.as_slice())
         } else {
             let (mut cod, tile_quant) = comb_tile_params(&hdr.cod, &quant, segs)?;
-            comb_tile_pocs(&mut cod, &tile_pocs[t])?;
+            comb_tile_pocs(&mut cod, &tile_pocs[slot])?;
             // A tile-part COD cannot raise the main header's layer count.
             cod.num_layers = cod.num_layers.min(hdr.cod.num_layers);
             check_coding_style(&cod, num_comps, reduce, &format!(" tile {t}"))?;
@@ -1018,7 +1016,7 @@ pub fn draft(
                 .collect();
             tile_wins = Some(wins);
         }
-        let plt = plt_packet_lengths(std::mem::take(&mut tile_plt[t]));
+        let plt = plt_packet_lengths(std::mem::take(&mut tile_plt[slot]));
         let combed = comb_tile(
             file,
             &mut win,
@@ -1026,7 +1024,7 @@ pub fn draft(
             tile_quant,
             &hdr.siz,
             &geom,
-            TileStream::warp(std::mem::take(&mut tile_segs[t])),
+            TileStream::warp(std::mem::take(&mut tile_segs[slot])),
             reduce,
             max_layers,
             plt.as_deref(),
@@ -1039,7 +1037,7 @@ pub fn draft(
             assert!(feed.is_none(), "a streamed decode covers one tile");
             feed = Some(tile_feed);
         }
-        tiles.push(Some(TilePlan {
+        tiles[t] = Some(Box::new(TilePlan {
             comps: combed.comps,
             cod,
             geom,
