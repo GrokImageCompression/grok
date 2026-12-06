@@ -132,8 +132,8 @@ public:
   /**
    * @brief Writes a band of pixel rows from the in-memory image (pull-based, incremental).
    *
-   * Packs and writes strips covering rows [yBegin, yEnd) from the image set
-   * during writeInit(). Caller must ensure rows are written in order.
+   * Packs and writes strips covering rows [yBegin, yEnd) in the current image
+   * buffer. Caller must supply bands in top-to-bottom order.
    *
    * @param yBegin first row (inclusive) to write
    * @param yEnd   last row (exclusive) to write

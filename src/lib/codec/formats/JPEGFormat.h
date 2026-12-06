@@ -435,9 +435,6 @@ inline bool JPEGFormat::writeHeader(void)
    * Note that this struct must live as long as the main JPEG parameter
    * struct, to avoid dangling-pointer problems.
    */
-  JDIMENSION image_width = image_->x1 - image_->x0; /* input image_ width */
-  JDIMENSION image_height = image_->y1 - image_->y0; /* input image_ height */
-
   // sub-sampling not supported at the moment
   if(isFinalOutputSubsampled(image_))
   {
@@ -547,8 +544,8 @@ inline bool JPEGFormat::writeHeader(void)
   /* First we supply a description of the input image_.
    * Four fields of the cinfo struct must be filled in:
    */
-  cinfo.image_width = image_width; /* image_ width and height, in pixels */
-  cinfo.image_height = image_height;
+  cinfo.image_width = width;
+  cinfo.image_height = image_->decompress_height;
   cinfo.input_components = (int)decompress_num_comps; /* # of color components per pixel */
   cinfo.in_color_space = color_space; /* colorspace of input image_ */
 
@@ -608,12 +605,16 @@ inline bool JPEGFormat::writeImage(void)
 
 inline bool JPEGFormat::writeImageBand(uint32_t yBegin, uint32_t yEnd)
 {
-  if(yBegin != cinfo.next_scanline)
+  // The input range is relative to the band buffer. libjpeg tracks output rows
+  // across all bands in the image.
+  const auto remainingRows = cinfo.image_height - cinfo.next_scanline;
+  if(yBegin > yEnd || yEnd > image_->comps[0].h || yEnd - yBegin > remainingRows)
   {
-    spdlog::error("JPEGFormat: band yBegin ({}) must equal next_scanline ({})", yBegin,
-                  cinfo.next_scanline);
+    spdlog::error("JPEGFormat: invalid band [{}, {}) with {} input and {} remaining output rows",
+                  yBegin, yEnd, image_->comps[0].h, remainingRows);
     return false;
   }
+  const auto endScanline = cinfo.next_scanline + (yEnd - yBegin);
   auto stride = image_->comps[0].stride;
   bool isInt16 = image_->comps[0].data_type == GRK_INT_16;
   if(isInt16)
@@ -628,7 +629,7 @@ inline bool JPEGFormat::writeImageBand(uint32_t yBegin, uint32_t yEnd)
     for(uint16_t i = 0; i < image_->decompress_num_comps; ++i)
       bandPlanes16[i] = (int16_t*)image_->comps[i].data + (uint64_t)yBegin * stride;
     int16_t adjust16 = (int16_t)adjust;
-    while(cinfo.next_scanline < yEnd)
+    while(cinfo.next_scanline < endScanline)
     {
       interleaver16_->interleave(bandPlanes16, image_->decompress_num_comps, (uint8_t*)buffer,
                                  image_->decompress_width, stride, image_->decompress_width, 1,
@@ -649,7 +650,7 @@ inline bool JPEGFormat::writeImageBand(uint32_t yBegin, uint32_t yEnd)
     int32_t* bandPlanes[4];
     for(uint16_t i = 0; i < image_->decompress_num_comps; ++i)
       bandPlanes[i] = (int32_t*)image_->comps[i].data + (uint64_t)yBegin * stride;
-    while(cinfo.next_scanline < yEnd)
+    while(cinfo.next_scanline < endScanline)
     {
       interleaver_->interleave(bandPlanes, image_->decompress_num_comps, (uint8_t*)buffer,
                                image_->decompress_width, stride, image_->decompress_width, 1,

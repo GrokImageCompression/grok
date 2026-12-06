@@ -933,6 +933,15 @@ if(GROK_HAVE_LIBJPEG)
   target_link_libraries(grk_jpeg_strip_read_test ${GROK_CODEC_NAME} ${GROK_CORE_NAME}
                         ${JPEG_LIBNAME})
   add_test(NAME grk_jpeg_strip_read_test COMMAND grk_jpeg_strip_read_test)
+  if(GRK_BUILD_MERCURY)
+    add_test(NAME grk_jpeg_band_write_test
+      COMMAND ${CMAKE_COMMAND}
+        -DCOMPRESS=$<TARGET_FILE:grk_compress>
+        -DDECOMPRESS=$<TARGET_FILE:grk_decompress>
+        -DWORK_DIR=${CMAKE_CURRENT_BINARY_DIR}/jpeg_band_write
+        -P ${CMAKE_CURRENT_SOURCE_DIR}/GrkJpegBandWriteTest.cmake)
+    set_tests_properties(grk_jpeg_band_write_test PROPERTIES TIMEOUT 60)
+  endif()
 endif()
 
 add_executable(grk_pgx_strip_read_test GrkPgxStripReadTest.cpp)
