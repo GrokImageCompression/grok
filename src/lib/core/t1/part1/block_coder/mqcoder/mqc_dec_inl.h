@@ -17,8 +17,6 @@
 
 #pragma once
 
-#include <bit>
-
 const uint32_t A_MIN = 0x8000;
 
 const uint8_t B1_POS = 1;

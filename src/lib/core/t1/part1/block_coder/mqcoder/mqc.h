@@ -17,6 +17,8 @@
 
 #pragma once
 
+#include <bit>
+
 #include "mqc_base.h"
 #include "mqc_backup.h"
 #include "t1_common.h"

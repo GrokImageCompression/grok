@@ -17,8 +17,6 @@
 
 #pragma once
 
-#include <bit>
-
 #define BYPASS_CT_INIT 0xFF
 
 /**
