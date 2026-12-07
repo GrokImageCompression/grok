@@ -216,11 +216,10 @@ bool waitForSwaths(const std::vector<uint8_t>& compressed, uint8_t reduce)
   return waitsSucceeded;
 }
 
-std::vector<uint8_t> withoutSodMarkerInTileFive(std::vector<uint8_t> compressed)
+std::vector<uint8_t> withTileFiveIndexOutOfRange(std::vector<uint8_t> compressed)
 {
   const size_t tileIndex = 5;
   const uint8_t sotMarker[] = {0xFF, 0x90, 0x00, 0x0A};
-  const size_t sotSegmentBytes = 12;
   auto position = compressed.begin();
   for(size_t found = 0;; ++found)
   {
@@ -231,8 +230,9 @@ std::vector<uint8_t> withoutSodMarkerInTileFive(std::vector<uint8_t> compressed)
       break;
     ++position;
   }
-  position[sotSegmentBytes] = 0;
-  position[sotSegmentBytes + 1] = 0;
+  const size_t tileIndexOffset = 4;
+  position[tileIndexOffset] = 0xFF;
+  position[tileIndexOffset + 1] = 0xFF;
   return compressed;
 }
 
@@ -322,7 +322,7 @@ int main()
     if(!streamCase.tiled)
       continue;
     expectNoThreads(name + " decompress tile", [&] { return decompressFirstTile(compressed); });
-    auto corrupted = withoutSodMarkerInTileFive(compressed);
+    auto corrupted = withTileFiveIndexOutOfRange(compressed);
     expectNoThreads(name + " corrupt tile fails a swath wait",
                     [&] { return !corrupted.empty() && !waitForSwaths(corrupted, 0); });
   }
