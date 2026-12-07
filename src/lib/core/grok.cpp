@@ -730,8 +730,10 @@ bool grk_decompress_tile(grk_object* codecWrapper, uint16_t tile_index)
     return false;
 
   auto codec = Codec::getImpl(codecWrapper);
-  auto f = codec->queueDecompressTile(tile_index);
-  return f.get();
+  if(!codec->decompressor_)
+    return false;
+  std::lock_guard<std::mutex> lock(codec->decompressTileMutex_);
+  return codec->decompressor_->decompressTile(tile_index);
 }
 uint32_t grk_decompress_num_samples(grk_object* codecWrapper)
 {

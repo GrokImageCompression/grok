@@ -3556,6 +3556,7 @@ mod tests {
                 "component {c} rows arrive in order"
             );
             got[c].push(width);
+            true
         });
         let emitted = weave_comps_with_coder(Arc::new(stream.clone()), plan, 2, sink, zero_coder)
             .expect("decode must run");
@@ -4777,11 +4778,17 @@ mod tests {
     unsafe fn patterned_coder(
         blk: &crate::decode::stripe_decoder::MercuryStripeBlockInfo,
     ) -> Option<*const i32> {
+        PATTERNED_BLOCKS_DECODED.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+        unsafe { uncounted_patterned_coder(blk) }
+    }
+
+    unsafe fn uncounted_patterned_coder(
+        blk: &crate::decode::stripe_decoder::MercuryStripeBlockInfo,
+    ) -> Option<*const i32> {
         thread_local! {
             static SAMPLES: std::cell::UnsafeCell<[i32; 4096]> =
                 const { std::cell::UnsafeCell::new([0; 4096]) };
         }
-        PATTERNED_BLOCKS_DECODED.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
         let (cols, rows) = (blk.num_cols as usize, blk.num_rows as usize);
         SAMPLES.with(|cell| {
             let samples = unsafe { &mut *cell.get() };
@@ -4825,7 +4832,11 @@ mod tests {
         assemble_stream(&packets, &[])
     }
 
-    fn decode_rows(stream: &[u8], plan: DecodePlan) -> Vec<Vec<i64>> {
+    fn decode_rows(
+        stream: &[u8],
+        plan: DecodePlan,
+        coder: crate::decode::stripe_decoder::BlockCoder,
+    ) -> Vec<Vec<i64>> {
         use crate::decode::graph::{RowSink, Rows, weave_with_coder};
         use std::sync::{Arc, Mutex};
 
@@ -4840,10 +4851,172 @@ mod tests {
             let mut got = sink_rows.lock().unwrap();
             assert_eq!(got.len() as u32, row, "rows arrive in order");
             got.push(values);
+            true
         });
-        weave_with_coder(Arc::new(stream.to_vec()), plan, 4, sink, patterned_coder)
-            .expect("decode must run");
+        weave_with_coder(Arc::new(stream.to_vec()), plan, 4, sink, coder).expect("decode must run");
         Arc::try_unwrap(rows).unwrap().into_inner().unwrap()
+    }
+
+    struct RowRefusals {
+        take_between_refusals: Option<usize>,
+        taken_since_refusal: usize,
+        retrying: bool,
+    }
+
+    impl RowRefusals {
+        fn new(take_between_refusals: Option<usize>) -> Self {
+            RowRefusals {
+                take_between_refusals,
+                taken_since_refusal: 0,
+                retrying: false,
+            }
+        }
+
+        fn refuses_next_row(&mut self) -> bool {
+            if self.retrying {
+                self.retrying = false;
+                return false;
+            }
+            if Some(self.taken_since_refusal) == self.take_between_refusals {
+                self.taken_since_refusal = 0;
+                self.retrying = true;
+                return true;
+            }
+            self.taken_since_refusal += 1;
+            false
+        }
+    }
+
+    fn decode_rows_resumed(
+        stream: &[u8],
+        plan: DecodePlan,
+        take_between_refusals: usize,
+    ) -> (Vec<Vec<i64>>, usize) {
+        use crate::decode::graph::{Advance, RowSink, Rows, open_inline_with_coder};
+        use std::sync::{Arc, Mutex};
+
+        let rows: Arc<Mutex<Vec<Vec<i64>>>> = Arc::new(Mutex::new(Vec::new()));
+        let sink_rows = Arc::clone(&rows);
+        let mut refusals = RowRefusals::new(Some(take_between_refusals));
+        let sink: RowSink = Box::new(move |row, samples| {
+            if refusals.refuses_next_row() {
+                return false;
+            }
+            let values: Vec<i64> = match samples {
+                Rows::I16(r) | Rows::Q13(r) => r[0].iter().map(|&v| v.into()).collect(),
+                Rows::I32(r) => r[0].iter().map(|&v| v.into()).collect(),
+                Rows::F32(r) => r[0].iter().map(|&v| v.to_bits().into()).collect(),
+            };
+            let mut got = sink_rows.lock().unwrap();
+            assert_eq!(got.len() as u32, row, "rows arrive in order");
+            got.push(values);
+            true
+        });
+        let mut weave = open_inline_with_coder(
+            Arc::new(stream.to_vec()),
+            plan,
+            sink,
+            uncounted_patterned_coder,
+        )
+        .expect("decode must open")
+        .expect("the plan emits rows");
+        let mut pauses = 0;
+        while let Advance::Paused = weave.advance().expect("decode must run") {
+            pauses += 1;
+        }
+        drop(weave);
+        (Arc::try_unwrap(rows).unwrap().into_inner().unwrap(), pauses)
+    }
+
+    #[test]
+    fn a_paused_inline_decode_resumes_with_the_same_rows() {
+        let stream = strip_test_stream();
+        let hdr = strip_test_header();
+        let cases = [(0u8, None), (1, None), (0, Some(d(301, 5, 3901, 61)))];
+        for (reduce, window) in cases {
+            for max_strips in [1, 3] {
+                let plan = || {
+                    let mut plan =
+                        draft_plan(&stream, &hdr, reduce, 0, PltUse::InOrder, window, false)
+                            .expect("plan must build");
+                    plan.max_strips = max_strips;
+                    plan
+                };
+                let baseline = decode_rows(&stream, plan(), uncounted_patterned_coder);
+                for take_between_refusals in [0, 1, 7] {
+                    let (rows, pauses) =
+                        decode_rows_resumed(&stream, plan(), take_between_refusals);
+                    let case = format!(
+                        "reduce {reduce} window {window:?} strips {max_strips} \
+                         refusing after {take_between_refusals}"
+                    );
+                    assert!(pauses > 0, "{case}");
+                    assert!(rows == baseline, "{case}");
+                }
+            }
+        }
+    }
+
+    #[test]
+    fn a_paused_inline_component_decode_resumes_with_the_same_rows() {
+        use crate::decode::graph::{
+            Advance, CompRow, CompRowSink, open_inline_comps_with_coder, weave_comps_with_coder,
+        };
+        use std::sync::{Arc, Mutex};
+
+        let stream = subsampled_stream();
+        let hdr = subsampled_header();
+        let plan = || {
+            draft_plan(&stream, &hdr, 0, 0, PltUse::InOrder, None, false).expect("plan must build")
+        };
+        type Seen = Arc<Mutex<Vec<Vec<(u32, Vec<i64>)>>>>;
+        let collecting_sink = |seen: &Seen, take_between_refusals: Option<usize>| -> CompRowSink {
+            let seen = Arc::clone(seen);
+            let mut refusals = RowRefusals::new(take_between_refusals);
+            Box::new(move |c, row, samples| {
+                if refusals.refuses_next_row() {
+                    return false;
+                }
+                let values: Vec<i64> = match samples {
+                    CompRow::I16(s) | CompRow::Q13(s) => s.iter().map(|&v| v.into()).collect(),
+                    CompRow::I32(s) => s.iter().map(|&v| v.into()).collect(),
+                    CompRow::F32(s) => s.iter().map(|&v| v.to_bits().into()).collect(),
+                };
+                seen.lock().unwrap()[c].push((row, values));
+                true
+            })
+        };
+
+        let baseline: Seen = Arc::new(Mutex::new(vec![Vec::new(), Vec::new()]));
+        weave_comps_with_coder(
+            Arc::new(stream.clone()),
+            plan(),
+            1,
+            collecting_sink(&baseline, None),
+            zero_coder,
+        )
+        .expect("decode must run");
+
+        for take_between_refusals in [0, 3] {
+            let resumed: Seen = Arc::new(Mutex::new(vec![Vec::new(), Vec::new()]));
+            let mut weave = open_inline_comps_with_coder(
+                Arc::new(stream.clone()),
+                plan(),
+                collecting_sink(&resumed, Some(take_between_refusals)),
+                zero_coder,
+            )
+            .expect("decode must open")
+            .expect("the plan emits rows");
+            let mut pauses = 0;
+            while let Advance::Paused = weave.advance().expect("decode must run") {
+                pauses += 1;
+            }
+            assert!(pauses > 0, "refusing after {take_between_refusals}");
+            assert!(
+                *resumed.lock().unwrap() == *baseline.lock().unwrap(),
+                "refusing after {take_between_refusals}"
+            );
+        }
     }
 
     fn decode_segment_rows(stream: &[u8], plan: DecodePlan) -> Vec<Vec<i64>> {
@@ -4920,7 +5093,7 @@ mod tests {
                     .expect("plan must build");
                 plan.max_strips = max_strips;
                 PATTERNED_BLOCKS_DECODED.store(0, Ordering::Relaxed);
-                let rows = decode_rows(&stream, plan);
+                let rows = decode_rows(&stream, plan, patterned_coder);
                 (PATTERNED_BLOCKS_DECODED.load(Ordering::Relaxed), rows)
             };
             let (baseline_blocks, baseline_rows) = decode(1);

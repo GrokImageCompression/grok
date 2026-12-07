@@ -592,7 +592,11 @@ namespace
   void tileWeaveDone(void* ctx, int32_t rc);
 
   template<typename T>
-  void tileRowSink(void* c, uint32_t row, const T* const* comps, uint32_t numComps, uint64_t width);
+  bool inlineTileRowSink(void* c, uint32_t row, const T* const* comps, uint32_t numComps,
+                         uint64_t width);
+  template<typename T>
+  bool inlineTileCompRowSink(void* c, uint32_t comp, uint32_t row, const T* samples,
+                             uint64_t width);
   template<typename T>
   void tileCompRowSink(void* c, uint32_t comp, uint32_t row, const T* samples, uint64_t width);
   void* tileRowOpen(void* c, uint32_t row, uint64_t width, void** comps, uint32_t numComps);
@@ -668,6 +672,18 @@ namespace
     SotChainPtr sotChain{nullptr, mercury_sot_chain_close};
     TLMMarker* walkedTLM = nullptr;
     std::chrono::steady_clock::time_point started = std::chrono::steady_clock::now();
+    bool decodeOnCaller = false;
+    uint32_t pauses = 0;
+    size_t nextTile = 0;
+    MercuryWeaving* openWeaving = nullptr;
+    std::unique_ptr<TileWeave> openWeave;
+
+    enum class DecodeStep
+    {
+      Progressed,
+      Paused,
+      Finished
+    };
 
     ~MercuryTileState() override
     {
@@ -677,16 +693,22 @@ namespace
             std::chrono::duration<double, std::milli>(std::chrono::steady_clock::now() - started)
                 .count();
         fprintf(stderr,
-                "mercury tiles: %u tiles, rows ahead %d, peak concurrency %u, "
+                "mercury tiles: %u tiles, rows ahead %d, peak concurrency %u, pauses %u, "
                 "warp %.1f ms, weave %.1f ms (summed), wall %.1f ms\n",
-                (uint32_t)tiles.size(), rowsAhead, peakInFlight.load(), (double)warpNs.load() / 1e6,
-                (double)weaveNs.load() / 1e6, wallMs);
+                (uint32_t)tiles.size(), rowsAhead, peakInFlight.load(), pauses,
+                (double)warpNs.load() / 1e6, (double)weaveNs.load() / 1e6, wallMs);
       }
       if(coresWarming)
         coresWarming->store(false, std::memory_order_relaxed);
       // mercury has no cancel entry, a running weave runs out while the sink drops rows
       cancel = true;
       cv.notify_all();
+      if(openWeaving)
+      {
+        mercury_weave_close(openWeaving);
+        openWeaving = nullptr;
+        endTileDecode();
+      }
       stop();
       for(auto& tile : tiles)
         if(tile->plan)
@@ -978,30 +1000,41 @@ namespace
       auto weave = std::make_unique<TileWeave>(
           TileWeave{TileSinkCtx{this, &tile}, std::chrono::steady_clock::now()});
       // mercury_weave frees the plan, mercury_unwarp_loom is only for plans never decoded
-      if(executor->num_workers() == 0)
+      if(decodeOnCaller)
       {
-        int32_t rc = weaveInline(plan, &weave->sink);
-        finishTile(std::move(weave), rc);
+        MercuryInlineWeave inlineWeave = {};
+        inlineWeave.t1 = mercury_grok_t1_decode;
+        inlineWeave.samples = rowSamples();
+        inlineWeave.per_component = !uniformSubsampling;
+        if(tileSamples == TileSamples::Int16)
+          inlineWeave.row_fn = inlineRowFn<int16_t>();
+        else if(tileSamples == TileSamples::Uint16)
+          inlineWeave.row_fn = inlineRowFn<uint16_t>();
+        else
+          inlineWeave.row_fn = inlineRowFn<int32_t>();
+        inlineWeave.row_ctx = &weave->sink;
+        MercuryWeaving* weaving = nullptr;
+        int32_t rc = mercury_weave_open(plan, &inlineWeave, &weaving);
+        if(rc != MERCURY_OK || !weaving)
+        {
+          finishTile(std::move(weave), rc);
+          return;
+        }
+        end.handedToWeave = true;
+        openWeaving = weaving;
+        openWeave = std::move(weave);
         return;
       }
       MercuryHostedWeave hosted = {};
       hosted.t1 = mercury_grok_t1_decode;
       hosted.per_component = !uniformSubsampling;
+      hosted.samples = rowSamples();
       if(tileSamples == TileSamples::Int16)
-      {
-        hosted.samples = MERCURY_ROWS_I16;
         hosted.row_fn = reinterpret_cast<const void*>(&tileCompRowSink<int16_t>);
-      }
       else if(tileSamples == TileSamples::Uint16)
-      {
-        hosted.samples = MERCURY_ROWS_U16;
         hosted.row_fn = reinterpret_cast<const void*>(&tileCompRowSink<uint16_t>);
-      }
       else
-      {
-        hosted.samples = MERCURY_ROWS_I32;
         hosted.row_fn = reinterpret_cast<const void*>(&tileCompRowSink<int32_t>);
-      }
       hosted.row_open = tileRowOpen;
       hosted.row_close = tileRowClose;
       hosted.rows_done = tileRowsDone;
@@ -1020,24 +1053,56 @@ namespace
       finishTile(std::unique_ptr<TileWeave>(handed), rc);
     }
 
-    int32_t weaveInline(MercuryPlan* plan, TileSinkCtx* ctx)
+    uint32_t rowSamples() const
     {
-      const uint32_t threads = 1;
       if(tileSamples == TileSamples::Int16)
-        return uniformSubsampling ? mercury_weave_i16(plan, mercury_grok_t1_decode,
-                                                      tileRowSink<int16_t>, ctx, threads)
-                                  : mercury_weave_comps_i16(plan, mercury_grok_t1_decode,
-                                                            tileCompRowSink<int16_t>, ctx, threads);
+        return MERCURY_ROWS_I16;
       if(tileSamples == TileSamples::Uint16)
-        return uniformSubsampling
-                   ? mercury_weave_u16(plan, mercury_grok_t1_decode, tileRowSink<uint16_t>, ctx,
-                                       threads)
-                   : mercury_weave_comps_u16(plan, mercury_grok_t1_decode,
-                                             tileCompRowSink<uint16_t>, ctx, threads);
-      return uniformSubsampling
-                 ? mercury_weave(plan, mercury_grok_t1_decode, tileRowSink<int32_t>, ctx, threads)
-                 : mercury_weave_comps(plan, mercury_grok_t1_decode, tileCompRowSink<int32_t>, ctx,
-                                       threads);
+        return MERCURY_ROWS_U16;
+      return MERCURY_ROWS_I32;
+    }
+
+    template<typename T>
+    const void* inlineRowFn() const
+    {
+      if(uniformSubsampling)
+        return reinterpret_cast<const void*>(&inlineTileRowSink<T>);
+      return reinterpret_cast<const void*>(&inlineTileCompRowSink<T>);
+    }
+
+    DecodeStep advanceDecode()
+    {
+      if(openWeaving)
+      {
+        int32_t rc = mercury_weave_advance(openWeaving);
+        if(rc == MERCURY_PAUSED)
+        {
+          pauses++;
+          return DecodeStep::Paused;
+        }
+        // the plan reads the tile's bytes until its weave closes, and completeTile frees them
+        mercury_weave_close(openWeaving);
+        openWeaving = nullptr;
+        finishTile(std::move(openWeave), rc);
+        endTileDecode();
+        return DecodeStep::Progressed;
+      }
+      if(nextTile == tiles.size())
+        return DecodeStep::Finished;
+      AsyncTile& tile = *tiles[nextTile++];
+      uint8_t err[256] = {0};
+      if(!chartThrough(tile, err, sizeof err))
+      {
+        failTile(tile, (const char*)err);
+        return DecodeStep::Progressed;
+      }
+      {
+        std::lock_guard<std::mutex> lock(mutex);
+        tile.started = true;
+        ++inFlight;
+      }
+      decodeTile(tile);
+      return DecodeStep::Progressed;
     }
 
     void finishTile(std::unique_ptr<TileWeave> weave, int32_t rc)
@@ -1167,21 +1232,33 @@ namespace
       return true;
     }
 
+    bool bandAllowed(const AsyncTile& tile, uint32_t band) const
+    {
+      return cancel.load() || unbounded || band < tile.neededBands ||
+             band < tile.releasedBands + maxBandsAhead;
+    }
+
     bool waitForBand(AsyncTile& tile, uint32_t band, std::unique_lock<std::mutex>& lock)
     {
-      auto bandAllowed = [&] {
-        return cancel.load() || unbounded || band < tile.neededBands ||
-               band < tile.releasedBands + maxBandsAhead;
-      };
-      if(!bandAllowed())
+      if(!bandAllowed(tile, band))
       {
         // TileCompletion::wait is only woken every 64 rows
         lock.unlock();
         completion->notifyProgress();
         lock.lock();
-        cv.wait(lock, bandAllowed);
+        cv.wait(lock, [&] { return bandAllowed(tile, band); });
       }
       return keepReleasedTiles || band >= tile.releasedBands;
+    }
+
+    bool rowAllowed(const AsyncTile& tile, uint32_t comp)
+    {
+      if(tile.bands.size() <= 1 || comp >= composite->numcomps)
+        return true;
+      uint32_t band = tile.filledRows[comp].load(std::memory_order_relaxed) / tile.bandRows;
+      std::lock_guard<std::mutex> lock(mutex);
+      // waitForBand never returns on the calling thread, so the decode there refuses the row
+      return bandAllowed(tile, band);
     }
 
     GrkImage* rowOpen(AsyncTile& tile, uint32_t row, uint64_t width, void** comps,
@@ -1358,12 +1435,6 @@ namespace
           uint32_t running = ++inFlight;
           peakInFlight = std::max(peakInFlight.load(), running);
         }
-        // a single-threaded executor has no workers to run the task
-        if(executor->num_workers() == 0)
-        {
-          decodeTile(tile);
-          continue;
-        }
         tf::Taskflow flow;
         flow.emplace([this, &tile]() { decodeTile(tile); });
         decodes.push_back(executor->run(std::move(flow)));
@@ -1472,7 +1543,21 @@ namespace
       AsyncTile* tile = tileAt(tileIndex);
       if(!tile)
         return;
-      cv.wait(lock, [&] { return tile->complete || cancel.load(); });
+      if(!decodeOnCaller)
+      {
+        cv.wait(lock, [&] { return tile->complete || cancel.load(); });
+        return;
+      }
+      lock.unlock();
+      while(!tile->complete)
+      {
+        if(advanceDecode() != DecodeStep::Progressed)
+        {
+          grklog.error("mercury tile %u: the decode stopped before the tile", (uint32_t)tileIndex);
+          *success = false;
+          return;
+        }
+      }
     }
 
     void finish() override
@@ -1485,6 +1570,17 @@ namespace
         unbounded = true;
       }
       cv.notify_all();
+      if(decodeOnCaller)
+      {
+        DecodeStep step = advanceDecode();
+        while(step == DecodeStep::Progressed)
+          step = advanceDecode();
+        if(step == DecodeStep::Paused)
+        {
+          grklog.error("mercury: a full decode paused at a refused row");
+          *success = false;
+        }
+      }
       stop();
     }
 
@@ -1534,11 +1630,25 @@ namespace
   };
 
   template<typename T>
-  void tileRowSink(void* c, uint32_t, const T* const* comps, uint32_t numComps, uint64_t width)
+  bool inlineTileRowSink(void* c, uint32_t, const T* const* comps, uint32_t numComps,
+                         uint64_t width)
   {
     auto ctx = static_cast<TileSinkCtx*>(c);
+    if(!ctx->state->rowAllowed(*ctx->tile, 0))
+      return false;
     for(uint32_t i = 0; i < numComps; i++)
       ctx->state->row(*ctx->tile, i, comps[i], width);
+    return true;
+  }
+
+  template<typename T>
+  bool inlineTileCompRowSink(void* c, uint32_t comp, uint32_t, const T* samples, uint64_t width)
+  {
+    auto ctx = static_cast<TileSinkCtx*>(c);
+    if(!ctx->state->rowAllowed(*ctx->tile, comp))
+      return false;
+    ctx->state->row(*ctx->tile, comp, samples, width);
+    return true;
   }
 
   template<typename T>
@@ -2187,9 +2297,15 @@ bool mercuryFastPath(CodeStreamDecompress& cs)
           return raw->tileRowsReady(tileIndex, fullResY1);
         });
     state->executor = &TFSingleton::get();
+    state->decodeOnCaller = state->executor->num_workers() == 0;
     cs.success_ = true;
     MercuryFeed* feed = mercury_loom_take_feed(first.plan);
-    state->start();
+    if(state->decodeOnCaller)
+      cs.tileCompletion_->setAdvanceDecode([raw = state.get()]() {
+        return raw->advanceDecode() == MercuryTileState::DecodeStep::Progressed;
+      });
+    else
+      state->start();
     if(feed)
       state->feeder = std::thread([feed] { mercury_feed_run(feed); });
     grklog.info("mercury per-tile async path: %u tiles", (uint32_t)state->tiles.size());

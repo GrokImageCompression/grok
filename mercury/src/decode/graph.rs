@@ -29,7 +29,7 @@
 
 use crate::decode::ReadAt;
 use std::marker::PhantomData;
-use std::sync::atomic::{AtomicU32, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicU32, AtomicU64, Ordering};
 use std::sync::{Arc, Mutex};
 
 use crate::codec::tile_geom::Dims;
@@ -48,7 +48,7 @@ use crate::dwt::synthesis::SamplePrec;
 use crate::dwt::synthesis::{AlignedVec, PullStatus, RowSource, Synthesis};
 use crate::weft::Node;
 use crate::weft::ring::{BlockRowProducer, Consumer, Producer, spin, spin_block_rows};
-use crate::weft::rt::{Builder, Ctx, HostExecutor, NodeId, StillnessFn};
+use crate::weft::rt::{Builder, Ctx, HostExecutor, NodeId, Runtime, StillnessFn};
 
 /// Ring capacity in rows per subband: two block-row stripes so T1 always has
 /// a full stripe of working room ahead of the tree (1.5 stripes saves ~6 MB
@@ -599,18 +599,32 @@ pub enum CompRow<'a> {
 /// Receives each full-image-width row exactly once, in order. When the
 /// codestream signals the reversible color transform, components 0-2
 /// arrive as R,G,B.
-pub type RowSink = Box<dyn FnMut(u32, Rows<'_>) + Send>;
+pub type RowSink = Box<dyn FnMut(u32, Rows<'_>) -> bool + Send>;
 
 /// Receives one component's row at a time: `(component, that component's
 /// output row, samples)`. Rows of one component arrive in order; components
 /// interleave in no fixed order. Never carries a color transform.
-pub type CompRowSink = Box<dyn FnMut(usize, u32, CompRow<'_>) + Send>;
+pub type CompRowSink = Box<dyn FnMut(usize, u32, CompRow<'_>) -> bool + Send>;
 
 pub type SegmentWrite = Box<dyn Fn(u32, usize, Rows<'_>) + Send + Sync>;
 
 pub struct SegmentSink {
     pub write: SegmentWrite,
     pub rows_done: Box<dyn Fn(u32) + Send + Sync>,
+}
+
+struct SinkProgress {
+    refused: AtomicBool,
+    taken: Box<[AtomicU64]>,
+}
+
+impl SinkProgress {
+    fn new(comps: usize) -> Self {
+        SinkProgress {
+            refused: AtomicBool::new(false),
+            taken: (0..comps).map(|_| AtomicU64::new(0)).collect(),
+        }
+    }
 }
 
 /// One tile column's tree outputs feeding the merge sink.
@@ -644,6 +658,7 @@ struct MergeSinkNode<T> {
     /// Assembled rows, [component][output width].
     assembled: Vec<Vec<T>>,
     cb: Arc<Mutex<RowSink>>,
+    progress: Arc<SinkProgress>,
 }
 
 /// Sample type of the weft dataflow: i16/i32 (reversible) or f32 (9/7).
@@ -812,10 +827,11 @@ impl<T: Sample> Node for MergeSinkNode<T> {
             debug_assert_eq!(col.width, self.width);
             let mut refs: Vec<&[T]> = Vec::with_capacity(col.inputs.len());
             let mut cb = self.cb.lock().unwrap();
-            for i in 0..n {
+            let mut taken = 0;
+            while taken < n {
                 refs.clear();
                 refs.extend(col.inputs.iter().map(|c| {
-                    let row = c.peek(i);
+                    let row = c.peek(taken);
                     unsafe {
                         std::slice::from_raw_parts(
                             (row.as_ptr() as *const T).add(col.src_off),
@@ -823,23 +839,21 @@ impl<T: Sample> Node for MergeSinkNode<T> {
                         )
                     }
                 }));
-                (cb)(self.row_base + self.rows_seen + i as u32, T::skein(&refs));
+                if !(cb)(
+                    self.row_base + self.rows_seen + taken as u32,
+                    T::skein(&refs),
+                ) {
+                    break;
+                }
+                taken += 1;
             }
             drop(cb);
-            self.rows_seen += n as u32;
-            for col in &mut self.cols {
-                for c in &mut col.inputs {
-                    c.unwind(n);
-                }
-            }
-            for col in &self.cols {
-                for &p in &col.producers {
-                    ctx.tug(p);
-                }
-            }
+            self.release(taken, n, ctx);
             return;
         }
-        for i in 0..n {
+        let mut taken = 0;
+        while taken < n {
+            let i = taken;
             for (ci, dst) in self.assembled.iter_mut().enumerate() {
                 for col in &self.cols {
                     let row = col.inputs[ci].peek(i);
@@ -860,12 +874,30 @@ impl<T: Sample> Node for MergeSinkNode<T> {
             }
             let refs: Vec<&[T]> = self.assembled.iter().map(|v| v.as_slice()).collect();
             let mut cb = self.cb.lock().unwrap();
-            (cb)(self.row_base + self.rows_seen + i as u32, T::skein(&refs));
+            if !(cb)(self.row_base + self.rows_seen + i as u32, T::skein(&refs)) {
+                break;
+            }
+            taken += 1;
         }
-        self.rows_seen += n as u32;
+        self.release(taken, n, ctx);
+    }
+}
+
+impl<T> MergeSinkNode<T> {
+    fn release(&mut self, taken: usize, ready: usize, ctx: &mut Ctx<'_>) {
+        self.rows_seen += taken as u32;
+        for rows in &self.progress.taken {
+            rows.fetch_add(taken as u64, Ordering::Relaxed);
+        }
+        if taken < ready {
+            self.progress.refused.store(true, Ordering::Relaxed);
+        }
+        if taken == 0 {
+            return;
+        }
         for col in &mut self.cols {
             for c in &mut col.inputs {
-                c.unwind(n);
+                c.unwind(taken);
             }
         }
         for col in &self.cols {
@@ -1011,6 +1043,7 @@ struct CompSinkState<T> {
 /// image-wide row to join them on and no color transform to apply.
 struct CompMergeSinkNode<T> {
     comps: Vec<CompSinkState<T>>,
+    progress: Arc<SinkProgress>,
 }
 
 impl<T: Sample> Node for CompMergeSinkNode<T> {
@@ -1034,9 +1067,11 @@ impl<T: Sample> Node for CompMergeSinkNode<T> {
                 st.discard -= d as u32;
                 n -= d;
             }
+            let mut taken = 0;
             if n > 0 {
                 let mut cb = st.cb.lock().unwrap();
-                for i in 0..n {
+                while taken < n {
+                    let i = taken;
                     let row_no = st.row_base + st.rows_seen + i as u32;
                     if st.cols.len() == 1 {
                         let col = &st.cols[0];
@@ -1047,7 +1082,10 @@ impl<T: Sample> Node for CompMergeSinkNode<T> {
                                 col.width,
                             )
                         };
-                        (cb)(ci, row_no, T::skein_one(src));
+                        if !(cb)(ci, row_no, T::skein_one(src)) {
+                            break;
+                        }
+                        taken += 1;
                         continue;
                     }
                     for col in &st.cols {
@@ -1060,13 +1098,26 @@ impl<T: Sample> Node for CompMergeSinkNode<T> {
                         };
                         st.assembled[col.x0..col.x0 + col.width].copy_from_slice(src);
                     }
-                    (cb)(ci, row_no, T::skein_one(&st.assembled));
+                    if !(cb)(ci, row_no, T::skein_one(&st.assembled)) {
+                        break;
+                    }
+                    taken += 1;
                 }
                 drop(cb);
-                st.rows_seen += n as u32;
+                st.rows_seen += taken as u32;
+                self.progress.taken[ci].fetch_add(taken as u64, Ordering::Relaxed);
                 for col in &mut st.cols {
-                    col.input.unwind(n);
+                    col.input.unwind(taken);
                 }
+            }
+            if taken < n {
+                self.progress.refused.store(true, Ordering::Relaxed);
+                if taken > 0 {
+                    for col in &st.cols {
+                        ctx.tug(col.producer);
+                    }
+                }
+                return;
             }
             for col in &st.cols {
                 ctx.tug(col.producer);
@@ -1082,6 +1133,7 @@ impl<T: Sample> Node for CompMergeSinkNode<T> {
 pub struct WeftDecoder {
     loom: Builder,
     kick: Vec<NodeId>,
+    sinks: Vec<NodeId>,
     /// Rows this tile row emits, per component.
     pub rows_total: Vec<u32>,
 }
@@ -1103,8 +1155,8 @@ pub type WovenFn = Box<dyn FnOnce(Result<Vec<u64>, DecodeError>) + Send>;
 /// Where a decode hands its rows: one joint callback per image row, or one
 /// callback per component row.
 enum EmitSink {
-    Joint(Arc<Mutex<RowSink>>),
-    PerComp(Arc<Mutex<CompRowSink>>),
+    Joint(Arc<Mutex<RowSink>>, Arc<SinkProgress>),
+    PerComp(Arc<Mutex<CompRowSink>>, Arc<SinkProgress>),
     Segments(Arc<SegmentSink>),
 }
 
@@ -1160,7 +1212,8 @@ fn joint_sink(plan: &DecodePlan, sink: RowSink) -> Result<EmitSink, DecodeError>
             "weft graph: one joint row cannot carry components of different sizes".into(),
         ));
     }
-    Ok(EmitSink::Joint(Arc::new(Mutex::new(sink))))
+    let progress = Arc::new(SinkProgress::new(plan.siz.comp_count()));
+    Ok(EmitSink::Joint(Arc::new(Mutex::new(sink)), progress))
 }
 
 fn per_comp_sink(plan: &DecodePlan, sink: CompRowSink) -> Result<EmitSink, DecodeError> {
@@ -1178,7 +1231,8 @@ fn per_comp_sink(plan: &DecodePlan, sink: CompRowSink) -> Result<EmitSink, Decod
             "weft graph: per-component rows cannot carry the color transform".into(),
         ));
     }
-    Ok(EmitSink::PerComp(Arc::new(Mutex::new(sink))))
+    let progress = Arc::new(SinkProgress::new(plan.siz.comp_count()));
+    Ok(EmitSink::PerComp(Arc::new(Mutex::new(sink)), progress))
 }
 
 /// [`weave_with_coder`] delivering one component row at a time, which is what
@@ -1218,16 +1272,7 @@ pub fn launch_comps_with_coder(
     launch_sink(file, plan, host, sink, coder, woven)
 }
 
-fn launch_sink(
-    file: Arc<dyn ReadAt>,
-    plan: DecodePlan,
-    host: HostExecutor,
-    sink: EmitSink,
-    coder: BlockCoder,
-    woven: WovenFn,
-) -> Result<(), DecodeError> {
-    let mut plan = plan;
-    let path = sample_path(&plan);
+fn take_one_tile_row(plan: &mut DecodePlan) -> Result<Vec<TilePlan>, DecodeError> {
     let ntx = plan.siz.tiles_across() as usize;
     let nty = plan.siz.tiles_down() as usize;
     let mut tiles = std::collections::VecDeque::from(std::mem::take(&mut plan.tiles));
@@ -1243,11 +1288,24 @@ fn launch_sink(
         .collect();
     if tile_rows.len() != 1 {
         return Err(DecodeError::Logic(format!(
-            "weft host: a hosted weave decodes one tile row, the plan has {}",
+            "weft: hosted and inline weaves decode one tile row, the plan has {}",
             tile_rows.len()
         )));
     }
-    let row_tiles = tile_rows.pop().unwrap();
+    Ok(tile_rows.pop().unwrap())
+}
+
+fn launch_sink(
+    file: Arc<dyn ReadAt>,
+    plan: DecodePlan,
+    host: HostExecutor,
+    sink: EmitSink,
+    coder: BlockCoder,
+    woven: WovenFn,
+) -> Result<(), DecodeError> {
+    let mut plan = plan;
+    let path = sample_path(&plan);
+    let row_tiles = take_one_tile_row(&mut plan)?;
     let Some(dec) = dress_tile_loom(file, &plan, row_tiles, path, coder, &sink)? else {
         woven(Ok(vec![0; plan.siz.comp_count()]));
         return Ok(());
@@ -1266,6 +1324,95 @@ fn launch_sink(
         None => runtime.launch(&dec.kick, on_still),
     }
     Ok(())
+}
+
+pub struct InlineWeave {
+    runtime: Runtime,
+    wake: Vec<NodeId>,
+    sinks: Vec<NodeId>,
+    progress: Arc<SinkProgress>,
+    rows_total: Vec<u32>,
+}
+
+pub enum Advance {
+    Woven,
+    Paused,
+}
+
+impl InlineWeave {
+    pub fn advance(&mut self) -> Result<Advance, DecodeError> {
+        self.progress.refused.store(false, Ordering::Relaxed);
+        for &id in &self.wake {
+            self.runtime.tug(id);
+        }
+        self.wake.clone_from(&self.sinks);
+        self.runtime.await_stillness().map_err(DecodeError::Logic)?;
+        if self.progress.refused.load(Ordering::Relaxed) {
+            return Ok(Advance::Paused);
+        }
+        let complete = self
+            .progress
+            .taken
+            .iter()
+            .zip(&self.rows_total)
+            .all(|(taken, &total)| taken.load(Ordering::Relaxed) == total as u64);
+        if !complete {
+            return Err(DecodeError::Logic(
+                "weft inline: the graph stopped with rows missing and no row refused".into(),
+            ));
+        }
+        Ok(Advance::Woven)
+    }
+}
+
+pub fn open_inline_with_coder(
+    file: Arc<dyn ReadAt>,
+    plan: DecodePlan,
+    sink: RowSink,
+    coder: BlockCoder,
+) -> Result<Option<InlineWeave>, DecodeError> {
+    let sink = joint_sink(&plan, sink)?;
+    open_inline(file, plan, sink, coder)
+}
+
+pub fn open_inline_comps_with_coder(
+    file: Arc<dyn ReadAt>,
+    plan: DecodePlan,
+    sink: CompRowSink,
+    coder: BlockCoder,
+) -> Result<Option<InlineWeave>, DecodeError> {
+    let sink = per_comp_sink(&plan, sink)?;
+    open_inline(file, plan, sink, coder)
+}
+
+fn open_inline(
+    file: Arc<dyn ReadAt>,
+    plan: DecodePlan,
+    sink: EmitSink,
+    coder: BlockCoder,
+) -> Result<Option<InlineWeave>, DecodeError> {
+    if plan.feed_link.is_some() {
+        return Err(DecodeError::Logic(
+            "weft inline: a plan with a packet feed needs a feeder thread".into(),
+        ));
+    }
+    let progress = match &sink {
+        EmitSink::Joint(_, progress) | EmitSink::PerComp(_, progress) => Arc::clone(progress),
+        EmitSink::Segments(_) => unreachable!("inline weaves take joint or per-component rows"),
+    };
+    let mut plan = plan;
+    let path = sample_path(&plan);
+    let row_tiles = take_one_tile_row(&mut plan)?;
+    let Some(dec) = dress_tile_loom(file, &plan, row_tiles, path, coder, &sink)? else {
+        return Ok(None);
+    };
+    Ok(Some(InlineWeave {
+        runtime: dec.loom.dress(1),
+        wake: dec.kick,
+        sinks: dec.sinks,
+        progress,
+        rows_total: dec.rows_total,
+    }))
 }
 
 fn sample_path(plan: &DecodePlan) -> Path {
@@ -1804,7 +1951,7 @@ fn dress_tile_loom(
     }
     fn make_hem<T: Sample>(a: HemArgs, sink: &EmitSink) -> Box<dyn Node> {
         match sink {
-            EmitSink::Joint(cb) => Box::new(MergeSinkNode::<T> {
+            EmitSink::Joint(cb, progress) => Box::new(MergeSinkNode::<T> {
                 cols: a.cols,
                 width: a.widths[0],
                 ycc: a.ycc,
@@ -1815,8 +1962,9 @@ fn dress_tile_loom(
                     .map(|_| vec![T::default(); a.widths[0]])
                     .collect(),
                 cb: Arc::clone(cb),
+                progress: Arc::clone(progress),
             }),
-            EmitSink::PerComp(cb) => Box::new(CompMergeSinkNode::<T> {
+            EmitSink::PerComp(cb, progress) => Box::new(CompMergeSinkNode::<T> {
                 comps: a
                     .per_comp
                     .into_iter()
@@ -1834,6 +1982,7 @@ fn dress_tile_loom(
                         cb: Arc::clone(cb),
                     })
                     .collect(),
+                progress: Arc::clone(progress),
             }),
             EmitSink::Segments(_) => unreachable!("segment sinks mount one node per strip"),
         }
@@ -1842,7 +1991,7 @@ fn dress_tile_loom(
     let mut cols: Vec<ColInput> = Vec::new();
     let mut per_comp: Vec<Vec<CompColInput>> = (0..num_comps).map(|_| Vec::new()).collect();
     match sink {
-        EmitSink::Joint(_) | EmitSink::Segments(_) => {
+        EmitSink::Joint(..) | EmitSink::Segments(_) => {
             let mut cur_col = usize::MAX;
             for f in feeds {
                 if f.col != cur_col {
@@ -1869,7 +2018,7 @@ fn dress_tile_loom(
                 "a joint row needs every component in every tile column"
             );
         }
-        EmitSink::PerComp(_) => {
+        EmitSink::PerComp(..) => {
             for f in feeds {
                 per_comp[f.comp].push(CompColInput {
                     input: f.input,
@@ -1882,12 +2031,15 @@ fn dress_tile_loom(
         }
     }
 
-    let ycc = !matches!(sink, EmitSink::PerComp(_)) && plan.cod.use_ycc && num_comps >= 3;
+    let ycc = !matches!(sink, EmitSink::PerComp(..)) && plan.cod.use_ycc && num_comps >= 3;
     if let EmitSink::Segments(segments) = sink {
         let progress = Arc::new(StripProgress {
             rows_written: cols.iter().map(|_| AtomicU32::new(0)).collect(),
             rows_done: Mutex::new(0),
         });
+        let sinks = (0..cols.len())
+            .map(|index| NodeId::heddle(first_sink + index as u32))
+            .collect();
         for (index, col) in cols.into_iter().enumerate() {
             let strip_sink = StripSink {
                 col,
@@ -1922,6 +2074,7 @@ fn dress_tile_loom(
         return Ok(Some(WeftDecoder {
             loom: b,
             kick,
+            sinks,
             rows_total,
         }));
     }
@@ -1945,6 +2098,7 @@ fn dress_tile_loom(
     Ok(Some(WeftDecoder {
         loom: b,
         kick,
+        sinks: vec![sink_id],
         rows_total,
     }))
 }

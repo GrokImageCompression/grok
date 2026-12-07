@@ -24,6 +24,7 @@ enum
   MERCURY_EBADARG = -1,
   MERCURY_EDECODE = -2,
   MERCURY_EPANIC = -3,
+  MERCURY_PAUSED = 1,
 };
 
 /* Positioned read: fill buf[0..len) from absolute offset off; nonzero on
@@ -364,6 +365,23 @@ int32_t mercury_weave_hosted(MercuryPlan* plan, const MercuryHostedWeave* weave)
  * joint rows as segments. samples is one of MERCURY_ROWS_*. Consumes plan. */
 int32_t mercury_weave_segments(MercuryPlan* plan, mercury_t1_fn t1, uint32_t samples,
                                const MercurySegmentSink* segments, uint32_t threads);
+
+typedef struct MercuryWeaving MercuryWeaving;
+
+typedef struct MercuryInlineWeave
+{
+  mercury_t1_fn t1;
+  uint32_t samples;
+  bool per_component;
+  /* refused rows end mercury_weave_advance with MERCURY_PAUSED and come again on the next call */
+  const void* row_fn;
+  void* row_ctx;
+} MercuryInlineWeave;
+
+int32_t mercury_weave_open(MercuryPlan* plan, const MercuryInlineWeave* weave,
+                           MercuryWeaving** out);
+int32_t mercury_weave_advance(MercuryWeaving* weaving);
+void mercury_weave_close(MercuryWeaving* weaving);
 
 typedef struct MercuryEncodeParams
 {

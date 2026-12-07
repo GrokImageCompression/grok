@@ -1224,3 +1224,11 @@ if(GRK_BUILD_MERCURY)
   add_test(NAME grk_callback_stream_mercury_test COMMAND grk_callback_stream_test mercury)
   set_tests_properties(grk_callback_stream_mercury_test PROPERTIES TIMEOUT 120)
 endif()
+
+if(CMAKE_SYSTEM_NAME STREQUAL "Linux")
+  add_executable(grk_single_thread_test GrkSingleThreadTest.cpp thread_creation_counter.c)
+  # shared libraries resolve pthread_create to the test's definition only if it is exported
+  set_target_properties(grk_single_thread_test PROPERTIES ENABLE_EXPORTS ON)
+  target_link_libraries(grk_single_thread_test ${GROK_CORE_NAME} ${CMAKE_DL_LIBS})
+  add_test(NAME grk_single_thread_test COMMAND grk_single_thread_test)
+endif()

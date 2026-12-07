@@ -45,6 +45,7 @@ public:
   using RowsReleasedCallback = std::function<void()>;
   // true when a tile that is not complete already holds every row below fullResY1
   using TileRowsReadyCallback = std::function<bool(uint16_t tileIndex, uint32_t fullResY1)>;
+  using AdvanceDecodeCallback = std::function<bool()>;
 
   // Constructor for full region or subregion
   TileCompletion(TileCache* tileCache, const Rect32& imageBounds, uint32_t tileWidth,
@@ -316,7 +317,23 @@ public:
             (tileY1 - 1) * numTileCols_ + (tileX1 - 1), localEnd, tileX0, tileY0, tileX1, tileY1);
         if(localWaitEnd_ < localEnd)
           localWaitEnd_ = localEnd;
-        completionCV_.wait(lock, allCompleted);
+        if(advanceDecode_)
+        {
+          while(!allCompleted())
+          {
+            lock.unlock();
+            bool progressed = advanceDecode_();
+            lock.lock();
+            if(!progressed && !allCompleted())
+            {
+              grklog.error("swath wait: the decode stopped before rows %u to %u were ready", y0,
+                           y1);
+              return false;
+            }
+          }
+        }
+        else
+          completionCV_.wait(lock, allCompleted);
         grklog.debug("End wait with contiguous end %d", localContiguousEnd_);
       }
       else
@@ -337,6 +354,11 @@ public:
   void setTileRowsReady(TileRowsReadyCallback callback)
   {
     tileRowsReady_ = std::move(callback);
+  }
+
+  void setAdvanceDecode(AdvanceDecodeCallback callback)
+  {
+    advanceDecode_ = std::move(callback);
   }
 
   // wakes a swath wait that may now be satisfied by rows alone
@@ -400,6 +422,7 @@ private:
   RowCompletionCallback rowCallback_; // Callback for row completion
   RowsReleasedCallback rowsReleasedCallback_; // Callback after wait() releases rows
   TileRowsReadyCallback tileRowsReady_;
+  AdvanceDecodeCallback advanceDecode_;
 };
 
 } // namespace grk

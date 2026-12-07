@@ -31,10 +31,12 @@ use crate::codec::params::{
     QcdParams, QuantStyle, SizComponent, SizParams,
 };
 use crate::codec::tile_geom::Dims;
+use crate::decode::DecodeError;
 use crate::decode::graph::{
-    launch_comps_with_coder, launch_segments_with_coder, uniform_subsampling,
-    weave_comps_with_coder, weave_segments_with_coder, weave_with_coder, CompRow, CompRowSink,
-    RowSink, Rows, SegmentSink, WovenFn,
+    Advance, CompRow, CompRowSink, InlineWeave, RowSink, Rows, SegmentSink, WovenFn,
+    launch_comps_with_coder, launch_segments_with_coder, open_inline_comps_with_coder,
+    open_inline_with_coder, uniform_subsampling, weave_comps_with_coder, weave_segments_with_coder,
+    weave_with_coder,
 };
 use crate::decode::plan::{
     draft, DecodePlan, Drafted, FetchedPacketFeed, MainHeaderIn, PacketFeed, PltUse,
@@ -118,6 +120,7 @@ pub const MERCURY_OK: i32 = 0;
 pub const MERCURY_EBADARG: i32 = -1;
 pub const MERCURY_EDECODE: i32 = -2;
 pub const MERCURY_EPANIC: i32 = -3;
+pub const MERCURY_PAUSED: i32 = 1;
 
 // ─── Main header (parsed by the host, handed in) ─────────────────────────────
 //
@@ -1402,6 +1405,15 @@ type JointRowFn<T> =
     extern "C" fn(ctx: *mut c_void, row: u32, comps: *const *const T, num_comps: u32, width: u64);
 type CompRowFnOf<T> =
     extern "C" fn(ctx: *mut c_void, comp: u32, row: u32, samples: *const T, width: u64);
+type TakeJointRowFn<T> = extern "C" fn(
+    ctx: *mut c_void,
+    row: u32,
+    comps: *const *const T,
+    num_comps: u32,
+    width: u64,
+) -> bool;
+type TakeCompRowFn<T> =
+    extern "C" fn(ctx: *mut c_void, comp: u32, row: u32, samples: *const T, width: u64) -> bool;
 
 fn take_plan(
     plan: *mut MercuryPlan,
@@ -1431,7 +1443,7 @@ fn worker_count(threads: u32) -> usize {
 
 fn joint_row_sink<T: OutputSample>(
     plan: &DecodePlan,
-    row_fn: JointRowFn<T>,
+    row_fn: impl Fn(*mut c_void, u32, *const *const T, u32, u64) -> bool + Send + 'static,
     row_ctx: *mut c_void,
 ) -> Result<(RowSink, u64), i32> {
     if !plan
@@ -1469,21 +1481,24 @@ fn joint_row_sink<T: OutputSample>(
             dye_comp_row(&rows, ci, prec, signed, &mut scratch[ci]);
             ptrs[ci] = scratch[ci].as_ptr() as usize;
         }
-        row_fn(
+        let took = row_fn(
             ctx.0,
             row_no,
             ptrs.as_ptr().cast::<*const T>(),
             nc,
             width as u64,
         );
-        row_no += 1;
+        if took {
+            row_no += 1;
+        }
+        took
     });
     Ok((sink, height))
 }
 
 fn comp_row_sink<T: OutputSample>(
     plan: &DecodePlan,
-    row_fn: CompRowFnOf<T>,
+    row_fn: impl Fn(*mut c_void, u32, u32, *const T, u64) -> bool + Send + 'static,
     row_ctx: *mut c_void,
 ) -> Result<(CompRowSink, Vec<u64>), i32> {
     if !plan
@@ -1513,14 +1528,17 @@ fn comp_row_sink<T: OutputSample>(
         let ctx = &ctx;
         let (prec, signed, width) = comps[ci];
         dye_row(row, prec, signed, &mut scratch[ci]);
-        row_fn(
+        let took = row_fn(
             ctx.0,
             ci as u32,
             rows_out[ci],
             scratch[ci].as_ptr(),
             width as u64,
         );
-        rows_out[ci] += 1;
+        if took {
+            rows_out[ci] += 1;
+        }
+        took
     });
     Ok((sink, heights))
 }
@@ -1539,7 +1557,11 @@ fn weave_rows<T: OutputSample>(
     let Some(row_fn) = row_fn else {
         return MERCURY_EBADARG;
     };
-    let (sink, height) = match joint_row_sink(&plan, row_fn, row_ctx) {
+    let deliver = move |ctx, row, comps, num_comps, width| {
+        row_fn(ctx, row, comps, num_comps, width);
+        true
+    };
+    let (sink, height) = match joint_row_sink(&plan, deliver, row_ctx) {
         Ok(sink) => sink,
         Err(rc) => return rc,
     };
@@ -1636,7 +1658,11 @@ fn weave_comp_rows<T: OutputSample>(
     let Some(row_fn) = row_fn else {
         return MERCURY_EBADARG;
     };
-    let (sink, heights) = match comp_row_sink(&plan, row_fn, row_ctx) {
+    let deliver = move |ctx, comp, row, samples, width| {
+        row_fn(ctx, comp, row, samples, width);
+        true
+    };
+    let (sink, heights) = match comp_row_sink(&plan, deliver, row_ctx) {
         Ok(sink) => sink,
         Err(rc) => return rc,
     };
@@ -1790,7 +1816,11 @@ fn launch_comp_rows<T: OutputSample>(plan: *mut MercuryPlan, weave: &MercuryHost
         return MERCURY_EBADARG;
     };
     let row_fn = unsafe { std::mem::transmute::<*const c_void, CompRowFnOf<T>>(weave.row_fn) };
-    let (sink, heights) = match comp_row_sink(&plan, row_fn, weave.row_ctx) {
+    let deliver = move |ctx, comp, row, samples, width| {
+        row_fn(ctx, comp, row, samples, width);
+        true
+    };
+    let (sink, heights) = match comp_row_sink(&plan, deliver, weave.row_ctx) {
         Ok(sink) => sink,
         Err(rc) => return rc,
     };
@@ -1839,6 +1869,127 @@ pub unsafe extern "C" fn mercury_weave_hosted(
             }
             MERCURY_EBADARG
         }
+    }
+}
+
+#[repr(C)]
+pub struct MercuryInlineWeave {
+    pub t1: Option<MercuryT1Fn>,
+    pub samples: u32,
+    pub per_component: bool,
+    pub row_fn: *const c_void,
+    pub row_ctx: *mut c_void,
+}
+
+pub struct MercuryWeaving {
+    weave: InlineWeave,
+}
+
+fn opened(
+    result: std::thread::Result<Result<Option<InlineWeave>, DecodeError>>,
+) -> Result<Option<InlineWeave>, i32> {
+    match result {
+        Ok(Ok(weave)) => Ok(weave),
+        Ok(Err(_)) => Err(MERCURY_EDECODE),
+        Err(_) => Err(MERCURY_EPANIC),
+    }
+}
+
+fn open_rows<T: OutputSample>(
+    plan: *mut MercuryPlan,
+    weave: &MercuryInlineWeave,
+) -> Result<Option<InlineWeave>, i32> {
+    let (MercuryPlan { plan, src, .. }, coder) = take_plan(plan, weave.t1)?;
+    if weave.row_fn.is_null() {
+        return Err(MERCURY_EBADARG);
+    }
+    let row_fn = unsafe { std::mem::transmute::<*const c_void, TakeJointRowFn<T>>(weave.row_fn) };
+    let deliver =
+        move |ctx, row, comps, num_comps, width| row_fn(ctx, row, comps, num_comps, width);
+    let (sink, _) = joint_row_sink(&plan, deliver, weave.row_ctx)?;
+    opened(std::panic::catch_unwind(std::panic::AssertUnwindSafe(
+        || open_inline_with_coder(src, plan, sink, coder),
+    )))
+}
+
+fn open_comp_rows<T: OutputSample>(
+    plan: *mut MercuryPlan,
+    weave: &MercuryInlineWeave,
+) -> Result<Option<InlineWeave>, i32> {
+    let (MercuryPlan { plan, src, .. }, coder) = take_plan(plan, weave.t1)?;
+    if weave.row_fn.is_null() {
+        return Err(MERCURY_EBADARG);
+    }
+    let row_fn = unsafe { std::mem::transmute::<*const c_void, TakeCompRowFn<T>>(weave.row_fn) };
+    let deliver = move |ctx, comp, row, samples, width| row_fn(ctx, comp, row, samples, width);
+    let (sink, _) = comp_row_sink(&plan, deliver, weave.row_ctx)?;
+    opened(std::panic::catch_unwind(std::panic::AssertUnwindSafe(
+        || open_inline_comps_with_coder(src, plan, sink, coder),
+    )))
+}
+
+/// # Safety
+/// `weave` must point to a filled `MercuryInlineWeave` whose `row_fn` matches
+/// `samples` and `per_component`, and `out` must be writable.
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn mercury_weave_open(
+    plan: *mut MercuryPlan,
+    weave: *const MercuryInlineWeave,
+    out: *mut *mut MercuryWeaving,
+) -> i32 {
+    if weave.is_null() || out.is_null() {
+        if !plan.is_null() {
+            drop(unsafe { Box::from_raw(plan) });
+        }
+        return MERCURY_EBADARG;
+    }
+    unsafe { *out = std::ptr::null_mut() };
+    let weave = unsafe { &*weave };
+    let opened = match (weave.samples, weave.per_component) {
+        (MERCURY_ROWS_I32, false) => open_rows::<i32>(plan, weave),
+        (MERCURY_ROWS_I16, false) => open_rows::<i16>(plan, weave),
+        (MERCURY_ROWS_U16, false) => open_rows::<u16>(plan, weave),
+        (MERCURY_ROWS_I32, true) => open_comp_rows::<i32>(plan, weave),
+        (MERCURY_ROWS_I16, true) => open_comp_rows::<i16>(plan, weave),
+        (MERCURY_ROWS_U16, true) => open_comp_rows::<u16>(plan, weave),
+        _ => {
+            if !plan.is_null() {
+                drop(unsafe { Box::from_raw(plan) });
+            }
+            Err(MERCURY_EBADARG)
+        }
+    };
+    match opened {
+        Ok(Some(weave)) => {
+            unsafe { *out = Box::into_raw(Box::new(MercuryWeaving { weave })) };
+            MERCURY_OK
+        }
+        Ok(None) => MERCURY_OK,
+        Err(rc) => rc,
+    }
+}
+
+/// # Safety
+/// `weaving` must come from `mercury_weave_open` and not be closed.
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn mercury_weave_advance(weaving: *mut MercuryWeaving) -> i32 {
+    let Some(weaving) = (unsafe { weaving.as_mut() }) else {
+        return MERCURY_EBADARG;
+    };
+    match std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| weaving.weave.advance())) {
+        Ok(Ok(Advance::Woven)) => MERCURY_OK,
+        Ok(Ok(Advance::Paused)) => MERCURY_PAUSED,
+        Ok(Err(_)) => MERCURY_EDECODE,
+        Err(_) => MERCURY_EPANIC,
+    }
+}
+
+/// # Safety
+/// `weaving` must come from `mercury_weave_open` and not be used again.
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn mercury_weave_close(weaving: *mut MercuryWeaving) {
+    if !weaving.is_null() {
+        drop(unsafe { Box::from_raw(weaving) });
     }
 }
 
