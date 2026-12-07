@@ -213,6 +213,17 @@ bool waitForSwaths(const std::vector<uint8_t>& compressed, uint8_t reduce)
   return true;
 }
 
+bool destroyAfterFirstSwath(const std::vector<uint8_t>& compressed)
+{
+  grk_header_info headerInfo = {};
+  auto codec = startSwathDecode(compressed, 0, headerInfo);
+  if(!codec)
+    return false;
+  grk_wait_swath swath = swathAt(headerInfo, headerInfo.header_image.y0);
+  grk_decompress_wait(codec.get(), &swath);
+  return true;
+}
+
 bool decompressRegion(const std::vector<uint8_t>& compressed, uint8_t reduce)
 {
   grk_decompress_parameters parameters = {};
@@ -280,6 +291,8 @@ int main()
     });
     expectNoThreads(name + " swath copies", [&] { return copySwaths(compressed) == reference; });
     expectNoThreads(name + " swaths reduce 2", [&] { return waitForSwaths(compressed, 2); });
+    expectNoThreads(name + " destroy after first swath",
+                    [&] { return destroyAfterFirstSwath(compressed); });
     for(uint8_t reduce : {0, 2})
       expectNoThreads(name + " region reduce " + std::to_string(reduce),
                       [&] { return decompressRegion(compressed, reduce); });
