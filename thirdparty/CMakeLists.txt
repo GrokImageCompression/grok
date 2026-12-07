@@ -104,6 +104,15 @@ endif(GRK_BUILD_LIBPNG)
 if(GRK_BUILD_LIBTIFF)
   # Try to build it
   message(STATUS "libtiff will be built to support TIFF files.")
+  if(GRK_BUILD_JPEG)
+    # libtiff otherwise links a system libjpeg, whose version differs from the bundled headers on macOS
+    add_library(JPEG::JPEG INTERFACE IMPORTED)
+    target_link_libraries(JPEG::JPEG INTERFACE jpeg-imported)
+    set(JPEG_INCLUDE_DIR ${CMAKE_CURRENT_BINARY_DIR}/libjpeg-turbo/include CACHE PATH "" FORCE)
+    set(JPEG_LIBRARY ${CMAKE_CURRENT_BINARY_DIR}/bin/${JPEG_LIBNAME} CACHE FILEPATH "" FORCE)
+    # libjpeg-turbo 3.x has jpeg12_read_scanlines, but its headers only exist after the build step
+    set(HAVE_JPEGTURBO_DUAL_MODE_8_12 TRUE CACHE BOOL "" FORCE)
+  endif()
   add_subdirectory(libtiff EXCLUDE_FROM_ALL)
   set(TIFF_LIBNAME tiff PARENT_SCOPE)
   set(TIFF_INCLUDE_DIRNAME ${GROK_SOURCE_DIR}/thirdparty/libtiff PARENT_SCOPE)
