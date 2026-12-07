@@ -1232,21 +1232,19 @@ namespace
       return true;
     }
 
-    bool bandAllowed(const AsyncTile& tile, uint32_t band) const
-    {
-      return cancel.load() || unbounded || band < tile.neededBands ||
-             band < tile.releasedBands + maxBandsAhead;
-    }
-
     bool waitForBand(AsyncTile& tile, uint32_t band, std::unique_lock<std::mutex>& lock)
     {
-      if(!bandAllowed(tile, band))
+      auto bandAllowed = [&] {
+        return cancel.load() || unbounded || band < tile.neededBands ||
+               band < tile.releasedBands + maxBandsAhead;
+      };
+      if(!bandAllowed())
       {
         // TileCompletion::wait is only woken every 64 rows
         lock.unlock();
         completion->notifyProgress();
         lock.lock();
-        cv.wait(lock, [&] { return bandAllowed(tile, band); });
+        cv.wait(lock, bandAllowed);
       }
       return keepReleasedTiles || band >= tile.releasedBands;
     }
@@ -1257,8 +1255,8 @@ namespace
         return true;
       uint32_t band = tile.filledRows[comp].load(std::memory_order_relaxed) / tile.bandRows;
       std::lock_guard<std::mutex> lock(mutex);
-      // waitForBand never returns on the calling thread, so the decode there refuses the row
-      return bandAllowed(tile, band);
+      // rows decoded before a wait needs them only hold extra bands of memory on the calling thread
+      return cancel.load() || unbounded || band < tile.neededBands;
     }
 
     GrkImage* rowOpen(AsyncTile& tile, uint32_t row, uint64_t width, void** comps,
