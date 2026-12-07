@@ -224,9 +224,9 @@ grk_progression_state FileFormatJP2Decompress::getProgressionState(uint16_t tile
 {
   return codeStream->getProgressionState(tile_index);
 }
-void FileFormatJP2Decompress::wait(grk_wait_swath* swath)
+bool FileFormatJP2Decompress::wait(grk_wait_swath* swath)
 {
-  codeStream->wait(swath);
+  return codeStream->wait(swath);
 }
 void FileFormatJP2Decompress::scheduleSwathCopy(const grk_wait_swath* swath, grk_swath_buffer* buf)
 {

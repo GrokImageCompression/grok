@@ -660,15 +660,15 @@ bool grk_decompress_read_header(grk_object* codecWrapper, grk_header_info* heade
   }
   return false;
 }
-void grk_decompress_wait(grk_object* codecWrapper, grk_wait_swath* swath)
+bool grk_decompress_wait(grk_object* codecWrapper, grk_wait_swath* swath)
 {
   if(!codecWrapper)
-    return;
+    return false;
 
   auto codec = Codec::getImpl(codecWrapper);
   if(!codec->decompressor_)
-    return;
-  codec->decompressor_->wait(swath);
+    return false;
+  return codec->decompressor_->wait(swath);
 }
 void grk_decompress_schedule_swath_copy(grk_object* codecWrapper, const grk_wait_swath* swath,
                                         grk_swath_buffer* buf)

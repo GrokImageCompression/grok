@@ -1627,8 +1627,9 @@ GRK_API bool GRK_CALLCONV grk_decompress(grk_object* codec, grk_plugin_tile* til
  *
  * @param codec codec @ref grk_object
  * @param swath @ref grk_wait_swath to wait for, or NULL for full wait
+ * @return false if the decode failed or stopped before the swath was ready
  */
-GRK_API void GRK_CALLCONV grk_decompress_wait(grk_object* codec, grk_wait_swath* swath);
+GRK_API bool GRK_CALLCONV grk_decompress_wait(grk_object* codec, grk_wait_swath* swath);
 
 /**
  * @brief Schedule tile-to-swath copies for a completed swath.

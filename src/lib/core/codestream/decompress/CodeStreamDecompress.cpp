@@ -2036,7 +2036,7 @@ void CodeStreamDecompress::wait(uint16_t tile_index)
  * postMulti_() which transfers scratchImage_ data to
  * multiTileComposite_ with post-processing applied.
  */
-void CodeStreamDecompress::wait(grk_wait_swath* swath)
+bool CodeStreamDecompress::wait(grk_wait_swath* swath)
 {
   // 1. Swath-based early return: tile data ready but NOT post-processed
   if(swath && tileCompletion_)
@@ -2060,15 +2060,13 @@ void CodeStreamDecompress::wait(grk_wait_swath* swath)
     swath->tile_x1 = fullResSwath.tile_x1;
     swath->tile_y1 = fullResSwath.tile_y1;
     swath->num_tile_cols = fullResSwath.num_tile_cols;
-    if(!rc)
-      return;
-    return;
+    return rc && success_;
   }
 
   if(mercuryAsync_)
   {
     mercuryAsync_->finish();
-    return;
+    return success_;
   }
 
   // 2a. Flush batch queues when using non-swath full wait.
@@ -2101,7 +2099,7 @@ void CodeStreamDecompress::wait(grk_wait_swath* swath)
       if(!success)
       {
         grklog.error("CodeStreamDecompress::wait : failed to get fetch future");
-        return;
+        return false;
       }
     }
   }
@@ -2126,6 +2124,7 @@ void CodeStreamDecompress::wait(grk_wait_swath* swath)
     postMulti_();
     postMulti_ = nullptr;
   }
+  return success_;
 }
 
 /**

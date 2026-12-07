@@ -20,6 +20,7 @@
 #include <cstdio>
 #include <cstdlib>
 #include <functional>
+#include <iterator>
 #include <memory>
 #include <string>
 #include <vector>
@@ -179,7 +180,8 @@ std::vector<uint8_t> copySwaths(const std::vector<uint8_t>& compressed)
   for(uint32_t y = bounds.y0; y < bounds.y1; y += swathRows)
   {
     grk_wait_swath swath = swathAt(headerInfo, y);
-    grk_decompress_wait(codec.get(), &swath);
+    if(!grk_decompress_wait(codec.get(), &swath))
+      return {};
     grk_swath_buffer buffer = {};
     buffer.data = planes.data() + (size_t)(y - bounds.y0) * width;
     buffer.prec = 8;
@@ -205,12 +207,33 @@ bool waitForSwaths(const std::vector<uint8_t>& compressed, uint8_t reduce)
   if(!codec)
     return false;
   const auto& bounds = headerInfo.header_image;
+  bool waitsSucceeded = true;
   for(uint32_t y = bounds.y0; y < bounds.y1; y += swathRows)
   {
     grk_wait_swath swath = swathAt(headerInfo, y);
-    grk_decompress_wait(codec.get(), &swath);
+    waitsSucceeded = grk_decompress_wait(codec.get(), &swath) && waitsSucceeded;
   }
-  return true;
+  return waitsSucceeded;
+}
+
+std::vector<uint8_t> withoutSodMarkerInTileFive(std::vector<uint8_t> compressed)
+{
+  const size_t tileIndex = 5;
+  const uint8_t sotMarker[] = {0xFF, 0x90, 0x00, 0x0A};
+  const size_t sotSegmentBytes = 12;
+  auto position = compressed.begin();
+  for(size_t found = 0;; ++found)
+  {
+    position = std::search(position, compressed.end(), std::begin(sotMarker), std::end(sotMarker));
+    if(position == compressed.end())
+      return {};
+    if(found == tileIndex)
+      break;
+    ++position;
+  }
+  position[sotSegmentBytes] = 0;
+  position[sotSegmentBytes + 1] = 0;
+  return compressed;
 }
 
 bool destroyAfterFirstSwath(const std::vector<uint8_t>& compressed)
@@ -296,8 +319,12 @@ int main()
     for(uint8_t reduce : {0, 2})
       expectNoThreads(name + " region reduce " + std::to_string(reduce),
                       [&] { return decompressRegion(compressed, reduce); });
-    if(streamCase.tiled)
-      expectNoThreads(name + " decompress tile", [&] { return decompressFirstTile(compressed); });
+    if(!streamCase.tiled)
+      continue;
+    expectNoThreads(name + " decompress tile", [&] { return decompressFirstTile(compressed); });
+    auto corrupted = withoutSodMarkerInTileFive(compressed);
+    expectNoThreads(name + " corrupt tile fails a swath wait",
+                    [&] { return !corrupted.empty() && !waitForSwaths(corrupted, 0); });
   }
 
   grk_deinitialize();

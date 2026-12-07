@@ -58,7 +58,7 @@ public:
    * @brief Waits for asynchronous decompression to complete
    *
    */
-  virtual void wait(grk_wait_swath* swath) = 0;
+  virtual bool wait(grk_wait_swath* swath) = 0;
 
   virtual CodingParams* getCodingParams(void) = 0;
 

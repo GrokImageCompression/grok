@@ -736,7 +736,10 @@ bool FileFormatMJ2Decompress::decompressTile(uint16_t tile_index)
 };
 void FileFormatMJ2Decompress::dump([[maybe_unused]] uint32_t flag,
                                    [[maybe_unused]] FILE* outputFileStream) {};
-void FileFormatMJ2Decompress::wait([[maybe_unused]] grk_wait_swath* swath) {}
+bool FileFormatMJ2Decompress::wait([[maybe_unused]] grk_wait_swath* swath)
+{
+  return true;
+}
 CodingParams* FileFormatMJ2Decompress::getCodingParams(void)
 {
   throw std::runtime_error("MJ2 has one code stream per sample, not one set of coding parameters");

@@ -343,12 +343,9 @@ public:
             (tileY1 - 1) * numTileCols_ + (tileX1 - 1), localEnd, tileX0, tileY0, tileX1, tileY1);
       }
     }
-    bool finalWait =
-        localContiguousEnd_ == static_cast<int32_t>(subregionWidth_ * subregionHeight_ - 1);
-
     grklog.debug("Swath completed: tileX0=%d, tileY0=%d, tileX1=%d, tileY1=%d", swath->tile_x0,
                  swath->tile_y0, swath->tile_x1, swath->tile_y1);
-    return finalWait;
+    return true;
   }
 
   void setTileRowsReady(TileRowsReadyCallback callback)
