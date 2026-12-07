@@ -1802,6 +1802,16 @@ Rect32 CodeStreamDecompress::tileGridBounds(void) const
                 (uint32_t)std::min<uint64_t>(y1, UINT32_MAX));
 }
 
+template<typename T>
+static T unreducedEnd(T reducedEnd, uint32_t scale, T imageEnd)
+{
+  T end = reducedEnd * scale;
+  // a rounded-up reduced image edge scales past the full image edge
+  if(end > imageEnd && end - imageEnd < scale)
+    return imageEnd;
+  return end;
+}
+
 bool CodeStreamDecompress::setDecompressRegion(RectD region)
 {
   compositeBoundsReduced_ = false;
@@ -1832,15 +1842,8 @@ bool CodeStreamDecompress::setDecompressRegion(RectD region)
       uint32_t scale = 1u << cp_.codingParams_.dec_.reduce_;
       region.x0 *= scale;
       region.y0 *= scale;
-      region.x1 *= scale;
-      region.y1 *= scale;
-      // a rounded-up reduced image edge scales past the full image edge
-      auto w = double(image->x1 - image->x0);
-      auto h = double(image->y1 - image->y0);
-      if(region.x1 > w && region.x1 - w < scale)
-        region.x1 = w;
-      if(region.y1 > h && region.y1 - h < scale)
-        region.y1 = h;
+      region.x1 = unreducedEnd(region.x1, scale, double(image->x1 - image->x0));
+      region.y1 = unreducedEnd(region.y1, scale, double(image->y1 - image->y0));
     }
     Rect16 tilesToDecompress;
     auto canvasRegion = Rect32((uint32_t)region.x0 + image->x0, (uint32_t)region.y0 + image->y0,
@@ -2050,8 +2053,8 @@ bool CodeStreamDecompress::wait(grk_wait_swath* swath)
       uint32_t scale = 1u << reduce;
       fullResSwath.x0 *= scale;
       fullResSwath.y0 *= scale;
-      fullResSwath.x1 *= scale;
-      fullResSwath.y1 *= scale;
+      fullResSwath.x1 = unreducedEnd(swath->x1, scale, headerImage_->x1);
+      fullResSwath.y1 = unreducedEnd(swath->y1, scale, headerImage_->y1);
     }
     bool rc = tileCompletion_->wait(&fullResSwath);
     // Copy output tile indices back to caller's swath
