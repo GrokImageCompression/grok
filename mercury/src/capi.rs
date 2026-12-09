@@ -930,6 +930,13 @@ pub extern "C" fn mercury_sot_chain_walk(
     MERCURY_OK
 }
 
+#[unsafe(no_mangle)]
+pub extern "C" fn mercury_sot_chain_reads_slow(chain: *const MercurySotChain) -> bool {
+    let chain =
+        unsafe { chain.as_ref() }.expect("mercury_sot_chain_reads_slow needs an open chain");
+    chain.cursor.reads_slow()
+}
+
 /// # Safety
 /// `chain` must come from `mercury_sot_chain_open{,_fd}`, `charted` and `ended` must be writable.
 #[unsafe(no_mangle)]

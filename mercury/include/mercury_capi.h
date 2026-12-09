@@ -268,6 +268,7 @@ MercurySotChain* mercury_sot_chain_open_fd(const MercuryMainHeader* hdr, int32_t
 int32_t mercury_sot_chain_next(MercurySotChain* chain, MercuryChartedPart* charted, bool* ended,
                                uint8_t* err_buf, size_t err_cap);
 int32_t mercury_sot_chain_walk(const MercurySotChain* chain, MercurySotWalk* walk);
+bool mercury_sot_chain_reads_slow(const MercurySotChain* chain);
 void mercury_sot_chain_close(MercurySotChain* chain);
 
 /* width/height are the decoded output dims on the canvas plane, i.e. already

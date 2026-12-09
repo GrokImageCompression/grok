@@ -748,31 +748,46 @@ namespace
       return pos < tiles.size() ? tiles[pos].get() : nullptr;
     }
 
+    bool chartNextPart(uint8_t* err, size_t errCap)
+    {
+      MercuryChartedPart charted;
+      bool ended = false;
+      if(!stepWalkedTLMSotChain(sotChain.get(), *walkedTLM, charted, ended, err, errCap))
+      {
+        sotChain.reset();
+        return false;
+      }
+      if(ended)
+      {
+        sotChain.reset();
+        for(auto& slated : tiles)
+          slated->charted = true;
+        return true;
+      }
+      AsyncTile* owner = tileAt(charted.part.tile);
+      // tile tasks read the parts of charted tiles without a lock
+      if(!owner || owner->charted)
+        return true;
+      owner->parts.push_back(charted.part);
+      owner->charted = charted.completes_tile;
+      return true;
+    }
+
     bool chartThrough(const AsyncTile& tile, uint8_t* err, size_t errCap)
     {
       while(sotChain && !tile.charted)
-      {
-        MercuryChartedPart charted;
-        bool ended = false;
-        if(!stepWalkedTLMSotChain(sotChain.get(), *walkedTLM, charted, ended, err, errCap))
-        {
-          sotChain.reset();
+        if(!chartNextPart(err, errCap))
           return false;
-        }
-        if(ended)
-        {
-          sotChain.reset();
-          for(auto& slated : tiles)
-            slated->charted = true;
-          break;
-        }
-        AsyncTile* owner = tileAt(charted.part.tile);
-        // tile tasks read the parts of charted tiles without a lock
-        if(!owner || owner->charted)
-          continue;
-        owner->parts.push_back(charted.part);
-        owner->charted = charted.completes_tile;
-      }
+      return true;
+    }
+
+    bool chartAheadWhileCached(uint8_t* err, size_t errCap)
+    {
+      const AsyncTile& last = *tiles.back();
+      // tile tasks reading during the walk made each cached tile-part header read twice as slow
+      while(sotChain && !last.charted && !mercury_sot_chain_reads_slow(sotChain.get()))
+        if(!chartNextPart(err, errCap))
+          return false;
       return true;
     }
 
@@ -2246,6 +2261,9 @@ bool mercuryFastPath(CodeStreamDecompress& cs)
     // SPOT6 translate on 48 cores took 3.5 s at 512 MB, 3.9 s at 1024 MB and 4.4 s uncapped
     if(!state->keepReleasedTiles)
       state->maxHeldTileBytes = 512ull << 20;
+    // cold headers read before tile data made cold full-resolution TCI regions 5-7% slower
+    if(!state->chartAheadWhileCached(err, sizeof err))
+      MFP_BAIL((const char*)err);
     // a stream the plan stage rejects still falls back to classic
     AsyncTile& first = *state->tiles.front();
     if(!state->chartThrough(first, err, sizeof err))
@@ -2280,8 +2298,8 @@ bool mercuryFastPath(CodeStreamDecompress& cs)
     const char* why = nullptr;
     if(!state->planMatchesTile(first.plan, first, &why))
       MFP_BAIL(why);
-    // each tile in flight holds its tile image from its first row
-    state->maxTilesInFlight = std::max<uint32_t>(1, cores);
+    // at 64 threads cores / 2 raised peak memory 30-60% and cores / 8 made full tiled reads 30% slower
+    state->maxTilesInFlight = std::max<uint32_t>(1, cores / 4);
     // one thread per weave fills the cores only with about two tiles in flight per core
     const uint32_t cols = static_cast<uint32_t>(slated.x1 - slated.x0);
     state->rowsAhead = std::max<int32_t>(MercuryTileState::maxRowsAhead,

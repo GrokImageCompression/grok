@@ -680,6 +680,10 @@ impl SotChainCursor {
         }
     }
 
+    pub fn reads_slow(&self) -> bool {
+        self.consecutive_slow_reads >= SLOW_SOT_READS_BEFORE_WINDOWS
+    }
+
     fn read_sot(&mut self, file: &dyn ReadAt, sot_pos: u64) -> Result<[u8; 12], DecodeError> {
         let mut sot = [0u8; 12];
         let from = sot_pos.wrapping_sub(self.window_start) as usize;
