@@ -3,6 +3,9 @@ use crate::codec::params::{
 };
 use crate::codec::tile_geom::{ResolutionGeom, TileGeom};
 use crate::decode::DecodeError;
+use std::cmp::Reverse;
+use std::collections::BinaryHeap;
+use std::collections::binary_heap::PeekMut;
 
 // (px0, py0, npx, npy) per (comp, res), raster index (py - py0) * npx + (px - px0)
 pub fn chart_precinct_grids(cod: &CodParams, geom: &TileGeom) -> Vec<Vec<(u32, u32, u32, u32)>> {
@@ -148,77 +151,153 @@ pub struct PacketSlot {
     pub progression_volume: u16,
 }
 
-pub fn order_packets(
-    cod: &CodParams,
-    grids: &[Vec<(u32, u32, u32, u32)>],
-    positions: &[Vec<Vec<(u64, u64)>>],
-) -> Result<Vec<PacketSlot>, DecodeError> {
-    let num_comps = grids.len();
-    let max_res = grids.iter().map(Vec::len).max().unwrap_or(0);
-    let volumes = chart_volumes(cod, num_comps, max_res)?;
-    // Volumes overlap, so a packet an earlier one already emitted is skipped
-    // (T.800 A.6.6); with a single volume nothing can repeat.
-    let mut emitted: Vec<Vec<Vec<bool>>> = if volumes.len() > 1 {
-        grids
-            .iter()
-            .map(|comp_grids| {
-                comp_grids
-                    .iter()
-                    .map(|&(_, _, npx, npy)| {
-                        vec![false; (npx * npy) as usize * cod.num_layers as usize]
-                    })
-                    .collect()
-            })
-            .collect()
-    } else {
-        Vec::new()
-    };
-    let mut pkts: Vec<PacketSlot> = Vec::new();
-    let mut vol_pkts: Vec<([u64; 5], PacketSlot)> = Vec::new();
-    for (volume, vol) in volumes.iter().enumerate() {
-        vol_pkts.clear();
+#[derive(Clone, Copy)]
+struct PrecinctCursor {
+    comp: u16,
+    res: u8,
+    layer: u16,
+    next_prec: u32,
+}
+
+pub struct PacketOrder<'a> {
+    cod: &'a CodParams,
+    grids: &'a [Vec<(u32, u32, u32, u32)>],
+    positions: &'a [Vec<Vec<(u64, u64)>>],
+    volumes: Vec<ProgressionVolume>,
+    next_volume: usize,
+    cursors: Vec<PrecinctCursor>,
+    // raster order is progression order within one (comp, res, layer), so merging those sequences gives the tile's order
+    heads: BinaryHeap<Reverse<([u64; 5], usize)>>,
+    emitted: Vec<Vec<Vec<bool>>>,
+}
+
+impl<'a> PacketOrder<'a> {
+    pub fn chart(
+        cod: &'a CodParams,
+        grids: &'a [Vec<(u32, u32, u32, u32)>],
+        positions: &'a [Vec<Vec<(u64, u64)>>],
+    ) -> Result<Self, DecodeError> {
+        let num_comps = grids.len();
+        let max_res = grids.iter().map(Vec::len).max().unwrap_or(0);
+        let volumes = chart_volumes(cod, num_comps, max_res)?;
+        // Volumes overlap, so a packet an earlier one already emitted is skipped
+        // (T.800 A.6.6); with a single volume nothing can repeat.
+        let emitted = if volumes.len() > 1 {
+            grids
+                .iter()
+                .map(|comp_grids| {
+                    comp_grids
+                        .iter()
+                        .map(|&(_, _, npx, npy)| {
+                            vec![false; (npx * npy) as usize * cod.num_layers as usize]
+                        })
+                        .collect()
+                })
+                .collect()
+        } else {
+            Vec::new()
+        };
+        Ok(PacketOrder {
+            cod,
+            grids,
+            positions,
+            volumes,
+            next_volume: 0,
+            cursors: Vec::new(),
+            heads: BinaryHeap::new(),
+            emitted,
+        })
+    }
+
+    fn open_volume(&mut self) {
+        let vol = self.volumes[self.next_volume];
+        self.next_volume += 1;
+        self.cursors.clear();
         for c in vol.comp_s as usize..vol.comp_e as usize {
-            for r in vol.res_s as usize..(vol.res_e as usize).min(grids[c].len()) {
-                let (px0, py0, npx, _) = grids[c][r];
-                if npx == 0 {
+            for r in vol.res_s as usize..(vol.res_e as usize).min(self.grids[c].len()) {
+                if self.grids[c][r].2 == 0 {
                     continue;
                 }
-                for (prec, &(ypos, xpos)) in positions[c][r].iter().enumerate() {
-                    let py = py0 + prec as u32 / npx;
-                    let px = px0 + prec as u32 % npx;
-                    for l in 0..vol.lay_e {
-                        let key = progression_key(
-                            vol.order, c as u64, r as u64, l as u64, py as u64, px as u64, ypos,
-                            xpos,
-                        );
-                        vol_pkts.push((
-                            key,
-                            PacketSlot {
-                                comp: c as u16,
-                                res: r as u8,
-                                layer: l,
-                                prec: prec as u32,
-                                progression_volume: volume as u16,
-                            },
-                        ));
-                    }
+                for layer in 0..vol.lay_e {
+                    let cursor = PrecinctCursor {
+                        comp: c as u16,
+                        res: r as u8,
+                        layer,
+                        next_prec: 0,
+                    };
+                    let key = head_key(self.grids, self.positions, vol.order, cursor);
+                    self.heads.push(Reverse((key, self.cursors.len())));
+                    self.cursors.push(cursor);
                 }
             }
-        }
-        vol_pkts.sort_by_key(|p| p.0);
-        for (_, pkt) in vol_pkts.drain(..) {
-            if !emitted.is_empty() {
-                let slot = &mut emitted[pkt.comp as usize][pkt.res as usize]
-                    [pkt.prec as usize * cod.num_layers as usize + pkt.layer as usize];
-                if *slot {
-                    continue;
-                }
-                *slot = true;
-            }
-            pkts.push(pkt);
         }
     }
-    Ok(pkts)
+}
+
+fn head_key(
+    grids: &[Vec<(u32, u32, u32, u32)>],
+    positions: &[Vec<Vec<(u64, u64)>>],
+    order: ProgressionOrder,
+    cursor: PrecinctCursor,
+) -> [u64; 5] {
+    let (c, r) = (cursor.comp as usize, cursor.res as usize);
+    let (px0, py0, npx, _) = grids[c][r];
+    let (ypos, xpos) = positions[c][r][cursor.next_prec as usize];
+    progression_key(
+        order,
+        c as u64,
+        r as u64,
+        cursor.layer as u64,
+        (py0 + cursor.next_prec / npx) as u64,
+        (px0 + cursor.next_prec % npx) as u64,
+        ypos,
+        xpos,
+    )
+}
+
+impl Iterator for PacketOrder<'_> {
+    type Item = PacketSlot;
+
+    fn next(&mut self) -> Option<PacketSlot> {
+        loop {
+            let Some(mut head) = self.heads.peek_mut() else {
+                if self.next_volume == self.volumes.len() {
+                    return None;
+                }
+                self.open_volume();
+                continue;
+            };
+            let Reverse((_, index)) = *head;
+            let cursor = self.cursors[index];
+            let slot = PacketSlot {
+                comp: cursor.comp,
+                res: cursor.res,
+                layer: cursor.layer,
+                prec: cursor.next_prec,
+                progression_volume: (self.next_volume - 1) as u16,
+            };
+            let (c, r) = (cursor.comp as usize, cursor.res as usize);
+            if cursor.next_prec + 1 < self.positions[c][r].len() as u32 {
+                let advanced = PrecinctCursor {
+                    next_prec: cursor.next_prec + 1,
+                    ..cursor
+                };
+                self.cursors[index] = advanced;
+                let order = self.volumes[self.next_volume - 1].order;
+                *head = Reverse((head_key(self.grids, self.positions, order, advanced), index));
+            } else {
+                PeekMut::pop(head);
+            }
+            if !self.emitted.is_empty() {
+                let emitted = &mut self.emitted[c][r]
+                    [slot.prec as usize * self.cod.num_layers as usize + slot.layer as usize];
+                if std::mem::replace(emitted, true) {
+                    continue;
+                }
+            }
+            return Some(slot);
+        }
+    }
 }
 
 /// The tile's progression volume list, clamped and rejected the way classic
@@ -294,5 +373,86 @@ pub(crate) fn prec_position(
         tile_origin as u64
     } else {
         index as u64 * prec_span as u64 * projection
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::codec::params::{CodingModes, CompCodingStyle};
+
+    fn two_layer_cod(order: ProgressionOrder) -> CodParams {
+        CodParams {
+            order,
+            pocs: vec![],
+            num_layers: 2,
+            use_ycc: false,
+            use_sop: false,
+            use_eph: false,
+            comps: vec![CompCodingStyle {
+                num_levels: 1,
+                block_width: 64,
+                block_height: 64,
+                modes: CodingModes(0),
+                reversible: true,
+                precincts: vec![],
+            }],
+        }
+    }
+
+    // resolution 0 has two precincts 8 apart, resolution 1 a 2x2 grid 4 apart
+    fn ordered(order: ProgressionOrder) -> Vec<(u8, u32, u16)> {
+        let grids = vec![vec![(0, 0, 2, 1), (0, 0, 2, 2)]];
+        let positions = vec![vec![
+            vec![(0, 0), (0, 8)],
+            vec![(0, 0), (0, 4), (4, 0), (4, 4)],
+        ]];
+        let cod = two_layer_cod(order);
+        PacketOrder::chart(&cod, &grids, &positions)
+            .expect("one volume orders")
+            .map(|slot| (slot.res, slot.prec, slot.layer))
+            .collect()
+    }
+
+    #[test]
+    fn pcrl_interleaves_resolutions_by_precinct_position() {
+        assert_eq!(
+            ordered(ProgressionOrder::Pcrl),
+            vec![
+                (0, 0, 0),
+                (0, 0, 1),
+                (1, 0, 0),
+                (1, 0, 1),
+                (1, 1, 0),
+                (1, 1, 1),
+                (0, 1, 0),
+                (0, 1, 1),
+                (1, 2, 0),
+                (1, 2, 1),
+                (1, 3, 0),
+                (1, 3, 1),
+            ]
+        );
+    }
+
+    #[test]
+    fn lrcp_runs_each_layer_through_every_resolution() {
+        assert_eq!(
+            ordered(ProgressionOrder::Lrcp),
+            vec![
+                (0, 0, 0),
+                (0, 1, 0),
+                (1, 0, 0),
+                (1, 1, 0),
+                (1, 2, 0),
+                (1, 3, 0),
+                (0, 0, 1),
+                (0, 1, 1),
+                (1, 0, 1),
+                (1, 1, 1),
+                (1, 2, 1),
+                (1, 3, 1),
+            ]
+        );
     }
 }

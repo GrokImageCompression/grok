@@ -28,7 +28,7 @@ use crate::codec::packet::{
     TagTree, comb_packet_header,
 };
 use crate::codec::packet_order::{
-    PrecBand, chart_prec_bands, chart_precinct_grids, chart_precinct_positions, order_packets,
+    PacketOrder, PrecBand, chart_prec_bands, chart_precinct_grids, chart_precinct_positions,
 };
 use crate::codec::params::{CodParams, QcdParams, SizParams, step_ranging};
 use crate::codec::tile_geom::{Dims, TileGeom, chart_tile_geom};
@@ -1428,17 +1428,39 @@ fn comb_tile(
         }
     }
 
+    // A packet contributes when its resolution survives reduce, its layer
+    // survives the limit, and its precinct touches the decode window.
+    let contributes = |pkt: &Pkt| {
+        (pkt.res as usize) <= target_res(pkt.comp as usize)
+            && !(max_layers != 0 && pkt.layer >= max_layers)
+            && pkt.in_win
+    };
+    let decoded_layers = match max_layers {
+        0 => cod.num_layers,
+        limit => limit.min(cod.num_layers),
+    } as usize;
+    let mut contributing_left: usize = (0..num_comps)
+        .flat_map(|c| prec_in_win[c].iter().take(target_res(c) + 1))
+        .map(|in_win| in_win.iter().filter(|&&inside| inside).count() * decoded_layers)
+        .sum();
     let positions = chart_precinct_positions(cod, siz, geom, &grids);
-    let mut pkts: Vec<Pkt> = order_packets(cod, &grids, &positions)?
-        .into_iter()
-        .map(|slot| Pkt {
+    let mut pkts: Vec<Pkt> = Vec::new();
+    for slot in PacketOrder::chart(cod, &grids, &positions)? {
+        if contributing_left == 0 {
+            break;
+        }
+        let pkt = Pkt {
             comp: slot.comp,
             res: slot.res,
             layer: slot.layer,
             prec: slot.prec,
             in_win: prec_in_win[slot.comp as usize][slot.res as usize][slot.prec as usize],
-        })
-        .collect();
+        };
+        if contributes(&pkt) {
+            contributing_left -= 1;
+        }
+        pkts.push(pkt);
+    }
 
     // --- band plans, sized to the block rectangle the walk will fill ---
     let mut comps: Vec<Vec<ResPlan>> = Vec::with_capacity(num_comps);
@@ -1550,13 +1572,6 @@ fn comb_tile(
     }
 
     // --- parse packet headers ---
-    // A packet contributes when its resolution survives reduce, its layer
-    // survives the limit, and its precinct touches the decode window.
-    let contributes = |pkt: &Pkt| {
-        (pkt.res as usize) <= target_res(pkt.comp as usize)
-            && !(max_layers != 0 && pkt.layer >= max_layers)
-            && pkt.in_win
-    };
     // Nothing after the last contributing packet is ever needed, so the walk
     // ends there: no header parse, no PLT hop, no read. This is the uniform
     // form of classic's per-progression window bail-outs.
@@ -4204,9 +4219,8 @@ mod tests {
         let geom = chart_tile_geom(&hdr.siz, &hdr.cod, 0);
         let grids = chart_precinct_grids(&hdr.cod, &geom);
         let positions = chart_precinct_positions(&hdr.cod, &hdr.siz, &geom, &grids);
-        order_packets(&hdr.cod, &grids, &positions)
+        PacketOrder::chart(&hdr.cod, &grids, &positions)
             .expect("the synthetic header orders its packets")
-            .into_iter()
             .map(|slot| synth_packet(slot.layer == 0, if slot.res == 0 { 1 } else { 3 }))
             .collect()
     }

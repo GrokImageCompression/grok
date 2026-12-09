@@ -1,5 +1,5 @@
 use crate::codec::packet_order::{
-    PacketSlot, chart_prec_bands, chart_precinct_grids, chart_precinct_positions, order_packets,
+    PacketOrder, PacketSlot, chart_prec_bands, chart_precinct_grids, chart_precinct_positions,
 };
 use crate::codec::params::{CodParams, SizParams};
 use crate::codec::tile_geom::TileGeom;
@@ -85,7 +85,9 @@ impl TilePacketWriter {
     pub fn warp(cod: &CodParams, siz: &SizParams, geom: &TileGeom, pool: &Arc<TaskPool>) -> Self {
         let grids = chart_precinct_grids(cod, geom);
         let positions = chart_precinct_positions(cod, siz, geom, &grids);
-        let order = order_packets(cod, &grids, &positions).expect("encoder POCs are valid");
+        let order = PacketOrder::chart(cod, &grids, &positions)
+            .expect("encoder POCs are valid")
+            .collect::<Vec<_>>();
         let mut precinct_coordinates = Vec::new();
         let mut first_precinct = Vec::with_capacity(grids.len());
         for (c, comp_grids) in grids.iter().enumerate() {
