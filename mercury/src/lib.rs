@@ -20,4 +20,12 @@ pub(crate) mod decode;
 pub(crate) mod dwt;
 pub(crate) mod encode;
 pub(crate) mod ffi_dwt;
+#[cfg(any(windows, test))]
+mod thread_free_lists;
 pub(crate) mod weft;
+
+// windows heap calls cost more per call and contend across threads, glibc malloc already caches per thread
+#[cfg(windows)]
+#[global_allocator]
+static GLOBAL: thread_free_lists::ThreadFreeListAllocator =
+    thread_free_lists::ThreadFreeListAllocator;
