@@ -66,7 +66,7 @@ public:
       decompressConsumer_.join();
     // the worker thread can be blocked until the caller drains tile rows
     {
-      std::lock_guard<std::mutex> lock(batchTileQueueMutex_);
+      std::lock_guard<std::recursive_mutex> lock(batchTileQueueMutex_);
       success_ = false;
     }
     batchTileQueueCondition_.notify_all();
@@ -740,8 +740,9 @@ private:
 
   // Tile batching
 
-  std::mutex batchTileQueueMutex_;
-  std::condition_variable batchTileQueueCondition_;
+  // TileCompletion::complete relocks it on the scheduling thread when a tile fails at schedule
+  std::recursive_mutex batchTileQueueMutex_;
+  std::condition_variable_any batchTileQueueCondition_;
   uint16_t batchTileInitialRows_ = 2;
   uint16_t batchTileNextRows_ = 2;
   uint16_t batchTileHeadroomIncrement(uint16_t numRows, uint16_t tilesLeft);

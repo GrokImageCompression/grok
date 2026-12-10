@@ -1052,7 +1052,7 @@ void CodeStreamDecompress::decompressTLM(const std::set<uint16_t>& pendingTiles)
   // 2. push all pending tiles into the queue
   // row-completion callbacks can drain this queue before all tiles are pushed
   {
-    std::lock_guard<std::mutex> lock(batchTileQueueMutex_);
+    std::lock_guard<std::recursive_mutex> lock(batchTileQueueMutex_);
     for(const auto& value : pendingTiles)
       batchTileQueueTLM_.push(value);
   }
@@ -1062,7 +1062,7 @@ void CodeStreamDecompress::decompressTLM(const std::set<uint16_t>& pendingTiles)
       batchTileHeadroomIncrement(batchTileInitialRows_, (uint16_t)pendingTiles.size());
   batchTileScheduledRows_ = batchTileInitialRows_;
   {
-    std::lock_guard<std::mutex> lock(batchTileQueueMutex_);
+    std::lock_guard<std::recursive_mutex> lock(batchTileQueueMutex_);
     for(size_t i = 0; i < initialBatchCount && !batchTileQueueTLM_.empty(); ++i)
     {
       auto tileIndex = batchTileQueueTLM_.front();
@@ -1073,7 +1073,7 @@ void CodeStreamDecompress::decompressTLM(const std::set<uint16_t>& pendingTiles)
 
   // Wait for all all tiles to complete
   {
-    std::unique_lock<std::mutex> lock(batchTileQueueMutex_);
+    std::unique_lock<std::recursive_mutex> lock(batchTileQueueMutex_);
     batchTileQueueCondition_.wait(lock, [this] { return batchTileQueueTLM_.empty() || !success_; });
   }
 }
@@ -1363,7 +1363,7 @@ bool CodeStreamDecompress::sequentialParseAndSchedule(bool multiTile)
   tileProcessor->prepareForDecompression();
   if(doTileBatching())
   {
-    std::unique_lock<std::mutex> lock(batchTileQueueMutex_);
+    std::unique_lock<std::recursive_mutex> lock(batchTileQueueMutex_);
     if(batchTileScheduleHeadroomSequential_ > 0)
     {
       batchTileScheduleHeadroomSequential_--;
@@ -1982,10 +1982,11 @@ void CodeStreamDecompress::batchDequeueSequential(void)
 {
   while((batchTileScheduleHeadroomSequential_ > 0) && !batchTileQueueSequential_.empty())
   {
-    schedule(batchTileQueueSequential_.front(), true);
+    auto tileProcessor = batchTileQueueSequential_.front();
     batchTileQueueSequential_.pop();
     batchTileScheduleHeadroomSequential_--;
     batchTileUnscheduledSequential_--;
+    schedule(tileProcessor, true);
   }
 }
 
@@ -2308,7 +2309,7 @@ bool CodeStreamDecompress::waitedRowsFullyScheduled(void)
 void CodeStreamDecompress::scheduleQueuedForWaitedRows(void)
 {
   {
-    std::lock_guard<std::mutex> lock(batchTileQueueMutex_);
+    std::lock_guard<std::recursive_mutex> lock(batchTileQueueMutex_);
     if(cp_.hasTLM())
     {
       while(!batchTileQueueTLM_.empty() && !waitedRowsFullyScheduled())
@@ -2341,7 +2342,7 @@ void CodeStreamDecompress::scheduleQueuedSequentialForWaitedRows(void)
 void CodeStreamDecompress::scheduleRemainingTiles(void)
 {
   {
-    std::lock_guard<std::mutex> lock(batchTileQueueMutex_);
+    std::lock_guard<std::recursive_mutex> lock(batchTileQueueMutex_);
     if(cp_.hasTLM())
     {
       while(!batchTileQueueTLM_.empty())
@@ -2394,10 +2395,10 @@ void CodeStreamDecompress::scheduleTileBatch()
   if(cp_.hasTLM())
   {
     {
-      std::unique_lock<std::mutex> lock(batchTileQueueMutex_);
+      std::unique_lock<std::recursive_mutex> lock(batchTileQueueMutex_);
       size_t tilesToSchedule =
           batchTileHeadroomIncrement(rowsToSchedule, (uint16_t)batchTileQueueTLM_.size());
-      for(size_t i = 0; i < tilesToSchedule; ++i)
+      for(size_t i = 0; i < tilesToSchedule && !batchTileQueueTLM_.empty(); ++i)
       {
         auto tileIndex = batchTileQueueTLM_.front();
         batchTileQueueTLM_.pop();
@@ -2409,7 +2410,7 @@ void CodeStreamDecompress::scheduleTileBatch()
   }
   else
   {
-    std::unique_lock<std::mutex> lock(batchTileQueueMutex_);
+    std::unique_lock<std::recursive_mutex> lock(batchTileQueueMutex_);
     batchTileScheduleHeadroomSequential_ +=
         batchTileHeadroomIncrement(rowsToSchedule, (uint16_t)batchTileUnscheduledSequential_);
     batchDequeueSequential();
