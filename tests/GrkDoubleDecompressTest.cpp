@@ -21,6 +21,7 @@
 #include <cstring>
 #include <functional>
 #include <iterator>
+#include <optional>
 #include <string>
 #include <utility>
 #include <vector>
@@ -573,8 +574,15 @@ struct WindowFractions
   double x0, y0, x1, y1;
 };
 
-const WindowFractions REUSE_WINDOWS[] = {
-    {0, 0, 0.25, 0.25}, {0.75, 0.75, 1, 1}, {0, 0, 0.25, 0.25}, {0.3, 0.2, 0.7, 0.6}, {0, 0, 1, 1}};
+const WindowFractions WHOLE_IMAGE = {0, 0, 1, 1};
+
+// an empty entry decodes the whole image with no window set
+const std::optional<WindowFractions> REUSE_WINDOWS[] = {WindowFractions{0, 0, 0.25, 0.25},
+                                                        WindowFractions{0.75, 0.75, 1, 1},
+                                                        WindowFractions{0, 0, 0.25, 0.25},
+                                                        WindowFractions{0.3, 0.2, 0.7, 0.6},
+                                                        std::nullopt,
+                                                        WHOLE_IMAGE};
 
 struct PixelWindow
 {
@@ -603,13 +611,17 @@ ReuseCase compositeWindowCase(const std::string& label, uint32_t cacheStrategy, 
   openParams.core.tile_cache_strategy = cacheStrategy;
   auto decodeWindow = [label, openParams, reduce](grk_object* codec, const grk_header_info& header,
                                                   size_t step) {
-    const PixelWindow window = pixelWindow(header.header_image, REUSE_WINDOWS[step]);
+    const auto& fractions = REUSE_WINDOWS[step];
+    const PixelWindow window = pixelWindow(header.header_image, fractions.value_or(WHOLE_IMAGE));
     grk_decompress_parameters params = openParams;
     params.core.reduce = reduce;
-    params.dw_x0 = window.x0;
-    params.dw_y0 = window.y0;
-    params.dw_x1 = window.x1;
-    params.dw_y1 = window.y1;
+    if(fractions)
+    {
+      params.dw_x0 = window.x0;
+      params.dw_y0 = window.y0;
+      params.dw_x1 = window.x1;
+      params.dw_y1 = window.y1;
+    }
     if(!grk_decompress_update(&params, codec) || !grk_decompress(codec, nullptr))
       return DecodeResult{false, {}};
     return decodedImage(label, "the window grk_decompress", grk_decompress_get_image(codec));
@@ -669,7 +681,8 @@ ReuseCase swathWindowCase(uint32_t cacheStrategy, uint8_t reduce)
   openParams.core.tile_cache_strategy = cacheStrategy;
   auto decodeWindow = [openParams, reduce](grk_object* codec, const grk_header_info& header,
                                            size_t step) {
-    const PixelWindow unreduced = pixelWindow(header.header_image, REUSE_WINDOWS[step]);
+    const auto& fractions = REUSE_WINDOWS[step];
+    const PixelWindow unreduced = pixelWindow(header.header_image, fractions.value_or(WHOLE_IMAGE));
     auto reduced = [&](uint32_t v) {
       return (uint32_t)(((uint64_t)v + (1u << reduce) - 1) >> reduce);
     };
@@ -680,10 +693,13 @@ ReuseCase swathWindowCase(uint32_t cacheStrategy, uint8_t reduce)
     // grok keeps a single tile's pixels in the composite image
     params.core.skip_allocate_composite = header.t_grid_width * header.t_grid_height > 1;
     params.dw_reduced = true;
-    params.dw_x0 = window.x0;
-    params.dw_y0 = window.y0;
-    params.dw_x1 = window.x1;
-    params.dw_y1 = window.y1;
+    if(fractions)
+    {
+      params.dw_x0 = window.x0;
+      params.dw_y0 = window.y0;
+      params.dw_x1 = window.x1;
+      params.dw_y1 = window.y1;
+    }
     if(!grk_decompress_update(&params, codec) || !grk_decompress(codec, nullptr))
       return DecodeResult{false, {}};
     DecodeResult result{true, copySwaths(codec, header, window, reduce)};

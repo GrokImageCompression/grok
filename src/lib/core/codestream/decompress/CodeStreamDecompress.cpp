@@ -1814,149 +1814,151 @@ static T unreducedEnd(T reducedEnd, uint32_t scale, T imageEnd)
 
 bool CodeStreamDecompress::setDecompressRegion(RectD region)
 {
-  compositeBoundsReduced_ = false;
   auto image = headerImage_;
 
-  if(region != RectD(0, 0, 0, 0))
+  // a codec reused after a window decode still holds that window's tiles, bounds and swath tracker
+  if(region == RectD(0, 0, 0, 0))
+    region = RectD(0, 0, 1, 1);
+  const double val[4] = {region.x0, region.y0, region.x1, region.y1};
+  bool allLessThanOne = true;
+  for(uint8_t i = 0; i < 4; ++i)
   {
-    const double val[4] = {region.x0, region.y0, region.x1, region.y1};
-    bool allLessThanOne = true;
-    for(uint8_t i = 0; i < 4; ++i)
-    {
-      if(val[i] > 1.0)
-        allLessThanOne = false;
-    }
-    if(allLessThanOne)
-    {
-      auto w = double(image->x1 - image->x0);
-      auto h = double(image->y1 - image->y0);
-      region.x0 = (double)floor(val[0] * w);
-      region.y0 = (double)floor(val[1] * h);
-      region.x1 = (double)ceil(val[2] * w);
-      region.y1 = (double)ceil(val[3] * h);
-    }
-    else if(cp_.dw_reduced && cp_.codingParams_.dec_.reduce_ > 0)
-    {
-      // Caller passes coordinates in the reduced output space;
-      // scale up to full-resolution for internal processing.
-      uint32_t scale = 1u << cp_.codingParams_.dec_.reduce_;
-      region.x0 *= scale;
-      region.y0 *= scale;
-      region.x1 = unreducedEnd(region.x1, scale, double(image->x1 - image->x0));
-      region.y1 = unreducedEnd(region.y1, scale, double(image->y1 - image->y0));
-    }
-    Rect16 tilesToDecompress;
-    auto canvasRegion = Rect32((uint32_t)region.x0 + image->x0, (uint32_t)region.y0 + image->y0,
-                               (uint32_t)region.x1 + image->x0, (uint32_t)region.y1 + image->y0);
-    /* Left */
-    if(canvasRegion.x0 > image->x1)
-    {
-      grklog.error("Left position of the decompress region (%u)"
-                   " is outside of the image area (Xsiz=%u).",
-                   canvasRegion.x0, image->x1);
-      return false;
-    }
-    else
-    {
-      tilesToDecompress.x0 = uint16_t((canvasRegion.x0 - cp_.tx0_) / cp_.t_width_);
-      multiTileComposite_->x0 = canvasRegion.x0;
-    }
-
-    /* Up */
-    if(canvasRegion.y0 > image->y1)
-    {
-      grklog.error("Top position of the decompress region (%u)"
-                   " is outside of the image area (Ysiz=%u).",
-                   canvasRegion.y0, image->y1);
-      return false;
-    }
-    else
-    {
-      tilesToDecompress.y0 = uint16_t((canvasRegion.y0 - cp_.ty0_) / cp_.t_height_);
-      multiTileComposite_->y0 = canvasRegion.y0;
-    }
-
-    /* Right */
-    if(canvasRegion.x1 > image->x1)
-    {
-      grklog.warn("Right position of the decompress region (%u)"
-                  " is outside the image area (Xsiz=%u).",
-                  canvasRegion.x1, image->x1);
-      tilesToDecompress.x1 = cp_.t_grid_width_;
-      multiTileComposite_->x1 = image->x1;
-      canvasRegion.x1 = image->x1;
-    }
-    else
-    {
-      // avoid divide by zero
-      if(cp_.t_width_ == 0)
-        return false;
-      tilesToDecompress.x1 = uint16_t(ceildiv<uint32_t>(canvasRegion.x1 - cp_.tx0_, cp_.t_width_));
-      multiTileComposite_->x1 = canvasRegion.x1;
-    }
-
-    /* Bottom */
-    if(canvasRegion.y1 > image->y1)
-    {
-      grklog.warn("Bottom position of the decompress region (%u)"
-                  " is outside of the image area (Ysiz=%u).",
-                  canvasRegion.y1, image->y1);
-      tilesToDecompress.y1 = cp_.t_grid_height_;
-      multiTileComposite_->y1 = image->y1;
-      canvasRegion.y1 = image->y1;
-    }
-    else
-    {
-      // avoid divide by zero
-      if(cp_.t_height_ == 0)
-        return false;
-      tilesToDecompress.y1 =
-          (uint16_t)(ceildiv<uint32_t>(canvasRegion.y1 - cp_.ty0_, cp_.t_height_));
-      multiTileComposite_->y1 = canvasRegion.y1;
-    }
-    tilesToDecompress_.slate(tilesToDecompress);
-    // a cached tile holds the pixels of the window it was decoded at, so a new
-    // window has to decompress it again
-    if(region_ != Rect32() && region_ != canvasRegion)
-    {
-      tileCache_->discardTiles();
-      compositeDecompressed_ = false;
-    }
-    region_ = canvasRegion;
-
-    if(cp_.asynchronous_ && cp_.simulate_synchronous_)
-    {
-      tileCompletion_ = std::make_unique<TileCompletion>(
-          tileCache_.get(), tileGridBounds(), cp_.t_width_, cp_.t_height_,
-          [this](uint16_t tileIndexBegin, uint16_t) { onRowCompleted(tileIndexBegin); },
-          [this]() {
-            scheduleTileBatch();
-            // Wake the fetcher so it can re-check the row-based throttle
-            auto fetcher = stream_->getFetcher();
-            if(fetcher)
-              fetcher->notifyThrottleRelease();
-          },
-          tilesToDecompress);
-      // swath waits on a new TileCompletion return only for tiles a new decompress delivers
-      compositeDecompressed_ = false;
-    }
-    if(!multiTileComposite_->subsampleAndReduce(cp_.codingParams_.dec_.reduce_))
-      return false;
-
-    grklog.info("Decompress region canvas coordinates:\n(%u,%u,%u,%u)", multiTileComposite_->x0,
-                multiTileComposite_->y0, multiTileComposite_->x1, multiTileComposite_->y1);
-    auto scaledX0 = double(multiTileComposite_->x0 - image->x0) / double(image->width());
-    auto scaledY0 = double(multiTileComposite_->y0 - image->y0) / double(image->height());
-    auto scaledX1 = double(multiTileComposite_->x1 - image->x0) / double(image->width());
-    auto scaledY1 = double(multiTileComposite_->y1 - image->y0) / double(image->height());
-    grklog.info("Decompress region scaled coordinates:\n(%1.17f,%1.17f,%1.17f,%1.17f)", scaledX0,
-                scaledY0, scaledX1, scaledY1);
-    grklog.info("Decompress region scaled coordinates in {<top>,<left>},{<height>,<width>} format"
-                ":\n\"{%1.17f,%1.17f},{%1.17f,%1.17f}\"",
-                scaledY0, scaledX0, scaledY1 - scaledY0, scaledX1 - scaledX0);
-    grklog.info("Full image canvas coordinates:\n(%u,%u,%u,%u)", image->x0, image->y0, image->x1,
-                image->y1);
+    if(val[i] > 1.0)
+      allLessThanOne = false;
   }
+  if(allLessThanOne)
+  {
+    auto w = double(image->x1 - image->x0);
+    auto h = double(image->y1 - image->y0);
+    region.x0 = (double)floor(val[0] * w);
+    region.y0 = (double)floor(val[1] * h);
+    region.x1 = (double)ceil(val[2] * w);
+    region.y1 = (double)ceil(val[3] * h);
+  }
+  else if(cp_.dw_reduced && cp_.codingParams_.dec_.reduce_ > 0)
+  {
+    // Caller passes coordinates in the reduced output space;
+    // scale up to full-resolution for internal processing.
+    uint32_t scale = 1u << cp_.codingParams_.dec_.reduce_;
+    region.x0 *= scale;
+    region.y0 *= scale;
+    region.x1 = unreducedEnd(region.x1, scale, double(image->x1 - image->x0));
+    region.y1 = unreducedEnd(region.y1, scale, double(image->y1 - image->y0));
+  }
+  Rect16 tilesToDecompress;
+  auto canvasRegion = Rect32((uint32_t)region.x0 + image->x0, (uint32_t)region.y0 + image->y0,
+                             (uint32_t)region.x1 + image->x0, (uint32_t)region.y1 + image->y0);
+  // decompress() hands a finished composite back as is, so its bounds must stay those of its pixels
+  if(compositeDecompressed_ && canvasRegion == region_)
+    return true;
+  compositeBoundsReduced_ = false;
+  /* Left */
+  if(canvasRegion.x0 > image->x1)
+  {
+    grklog.error("Left position of the decompress region (%u)"
+                 " is outside of the image area (Xsiz=%u).",
+                 canvasRegion.x0, image->x1);
+    return false;
+  }
+  else
+  {
+    tilesToDecompress.x0 = uint16_t((canvasRegion.x0 - cp_.tx0_) / cp_.t_width_);
+    multiTileComposite_->x0 = canvasRegion.x0;
+  }
+
+  /* Up */
+  if(canvasRegion.y0 > image->y1)
+  {
+    grklog.error("Top position of the decompress region (%u)"
+                 " is outside of the image area (Ysiz=%u).",
+                 canvasRegion.y0, image->y1);
+    return false;
+  }
+  else
+  {
+    tilesToDecompress.y0 = uint16_t((canvasRegion.y0 - cp_.ty0_) / cp_.t_height_);
+    multiTileComposite_->y0 = canvasRegion.y0;
+  }
+
+  /* Right */
+  if(canvasRegion.x1 > image->x1)
+  {
+    grklog.warn("Right position of the decompress region (%u)"
+                " is outside the image area (Xsiz=%u).",
+                canvasRegion.x1, image->x1);
+    tilesToDecompress.x1 = cp_.t_grid_width_;
+    multiTileComposite_->x1 = image->x1;
+    canvasRegion.x1 = image->x1;
+  }
+  else
+  {
+    // avoid divide by zero
+    if(cp_.t_width_ == 0)
+      return false;
+    tilesToDecompress.x1 = uint16_t(ceildiv<uint32_t>(canvasRegion.x1 - cp_.tx0_, cp_.t_width_));
+    multiTileComposite_->x1 = canvasRegion.x1;
+  }
+
+  /* Bottom */
+  if(canvasRegion.y1 > image->y1)
+  {
+    grklog.warn("Bottom position of the decompress region (%u)"
+                " is outside of the image area (Ysiz=%u).",
+                canvasRegion.y1, image->y1);
+    tilesToDecompress.y1 = cp_.t_grid_height_;
+    multiTileComposite_->y1 = image->y1;
+    canvasRegion.y1 = image->y1;
+  }
+  else
+  {
+    // avoid divide by zero
+    if(cp_.t_height_ == 0)
+      return false;
+    tilesToDecompress.y1 = (uint16_t)(ceildiv<uint32_t>(canvasRegion.y1 - cp_.ty0_, cp_.t_height_));
+    multiTileComposite_->y1 = canvasRegion.y1;
+  }
+  tilesToDecompress_.slate(tilesToDecompress);
+  // a cached tile holds the pixels of the window it was decoded at, so a new
+  // window has to decompress it again
+  if(region_ != Rect32() && region_ != canvasRegion)
+  {
+    tileCache_->discardTiles();
+    compositeDecompressed_ = false;
+  }
+  region_ = canvasRegion;
+
+  if(cp_.asynchronous_ && cp_.simulate_synchronous_)
+  {
+    tileCompletion_ = std::make_unique<TileCompletion>(
+        tileCache_.get(), tileGridBounds(), cp_.t_width_, cp_.t_height_,
+        [this](uint16_t tileIndexBegin, uint16_t) { onRowCompleted(tileIndexBegin); },
+        [this]() {
+          scheduleTileBatch();
+          // Wake the fetcher so it can re-check the row-based throttle
+          auto fetcher = stream_->getFetcher();
+          if(fetcher)
+            fetcher->notifyThrottleRelease();
+        },
+        tilesToDecompress);
+    // swath waits on a new TileCompletion return only for tiles a new decompress delivers
+    compositeDecompressed_ = false;
+  }
+  if(!multiTileComposite_->subsampleAndReduce(cp_.codingParams_.dec_.reduce_))
+    return false;
+
+  grklog.info("Decompress region canvas coordinates:\n(%u,%u,%u,%u)", multiTileComposite_->x0,
+              multiTileComposite_->y0, multiTileComposite_->x1, multiTileComposite_->y1);
+  auto scaledX0 = double(multiTileComposite_->x0 - image->x0) / double(image->width());
+  auto scaledY0 = double(multiTileComposite_->y0 - image->y0) / double(image->height());
+  auto scaledX1 = double(multiTileComposite_->x1 - image->x0) / double(image->width());
+  auto scaledY1 = double(multiTileComposite_->y1 - image->y0) / double(image->height());
+  grklog.info("Decompress region scaled coordinates:\n(%1.17f,%1.17f,%1.17f,%1.17f)", scaledX0,
+              scaledY0, scaledX1, scaledY1);
+  grklog.info("Decompress region scaled coordinates in {<top>,<left>},{<height>,<width>} format"
+              ":\n\"{%1.17f,%1.17f},{%1.17f,%1.17f}\"",
+              scaledY0, scaledX0, scaledY1 - scaledY0, scaledX1 - scaledX0);
+  grklog.info("Full image canvas coordinates:\n(%u,%u,%u,%u)", image->x0, image->y0, image->x1,
+              image->y1);
 
   return true;
 }
