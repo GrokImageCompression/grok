@@ -1631,6 +1631,8 @@ GRK_API bool GRK_CALLCONV grk_decompress(grk_object* codec, grk_plugin_tile* til
  */
 GRK_API bool GRK_CALLCONV grk_decompress_wait(grk_object* codec, grk_wait_swath* swath);
 
+GRK_API void GRK_CALLCONV grk_decompress_release_decoded(grk_object* codec);
+
 /**
  * @brief Schedule tile-to-swath copies for a completed swath.
  *

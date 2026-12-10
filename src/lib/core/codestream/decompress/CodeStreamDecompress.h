@@ -180,6 +180,8 @@ public:
 
   bool wait(grk_wait_swath* swath) override;
 
+  void releaseDecoded(void) override;
+
   void scheduleSwathCopy(const grk_wait_swath* swath, grk_swath_buffer* buf) override;
 
   void waitSwathCopy() override;

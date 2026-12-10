@@ -228,6 +228,10 @@ bool FileFormatJP2Decompress::wait(grk_wait_swath* swath)
 {
   return codeStream->wait(swath);
 }
+void FileFormatJP2Decompress::releaseDecoded(void)
+{
+  codeStream->releaseDecoded();
+}
 void FileFormatJP2Decompress::scheduleSwathCopy(const grk_wait_swath* swath, grk_swath_buffer* buf)
 {
   codeStream->scheduleSwathCopy(swath, buf);

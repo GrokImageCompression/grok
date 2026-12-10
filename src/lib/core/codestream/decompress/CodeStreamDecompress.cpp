@@ -2130,6 +2130,17 @@ bool CodeStreamDecompress::wait(grk_wait_swath* swath)
   return success_;
 }
 
+void CodeStreamDecompress::releaseDecoded(void)
+{
+  // the full wait finishes the tile tasks that write the buffers freed below
+  wait(nullptr);
+  mercuryAsync_.reset();
+  tileCache_->discardTiles();
+  scratchImage_.reset();
+  multiTileComposite_->all_components_data_free();
+  compositeDecompressed_ = false;
+}
+
 /**
  * @brief Schedule SIMD-accelerated tile-to-swath copies for decoded tiles.
  *

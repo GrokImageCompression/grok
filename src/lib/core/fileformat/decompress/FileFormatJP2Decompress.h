@@ -63,6 +63,7 @@ public:
   bool postProcess(GrkImage* img);
   void dump(uint32_t flag, FILE* outputFileStream) override;
   bool wait(grk_wait_swath* swath) override;
+  void releaseDecoded(void) override;
   void scheduleSwathCopy(const grk_wait_swath* swath, grk_swath_buffer* buf) override;
   void waitSwathCopy() override;
   void setBandCallback(grk_io_band_callback callback, void* user_data) override;

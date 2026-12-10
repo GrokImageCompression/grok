@@ -60,6 +60,8 @@ public:
    */
   virtual bool wait(grk_wait_swath* swath) = 0;
 
+  virtual void releaseDecoded(void) = 0;
+
   virtual CodingParams* getCodingParams(void) = 0;
 
   /**

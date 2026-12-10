@@ -670,6 +670,16 @@ bool grk_decompress_wait(grk_object* codecWrapper, grk_wait_swath* swath)
     return false;
   return codec->decompressor_->wait(swath);
 }
+void grk_decompress_release_decoded(grk_object* codecWrapper)
+{
+  if(!codecWrapper)
+    return;
+
+  auto codec = Codec::getImpl(codecWrapper);
+  if(!codec->decompressor_)
+    return;
+  codec->decompressor_->releaseDecoded();
+}
 void grk_decompress_schedule_swath_copy(grk_object* codecWrapper, const grk_wait_swath* swath,
                                         grk_swath_buffer* buf)
 {

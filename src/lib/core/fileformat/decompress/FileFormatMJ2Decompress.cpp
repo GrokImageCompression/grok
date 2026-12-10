@@ -740,6 +740,14 @@ bool FileFormatMJ2Decompress::wait([[maybe_unused]] grk_wait_swath* swath)
 {
   return true;
 }
+void FileFormatMJ2Decompress::releaseDecoded(void)
+{
+  for(auto& sc : sampleCodeStreams_)
+  {
+    if(sc.codeStream)
+      sc.codeStream->releaseDecoded();
+  }
+}
 CodingParams* FileFormatMJ2Decompress::getCodingParams(void)
 {
   throw std::runtime_error("MJ2 has one code stream per sample, not one set of coding parameters");

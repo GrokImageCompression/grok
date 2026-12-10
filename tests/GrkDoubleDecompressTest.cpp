@@ -591,12 +591,18 @@ PixelWindow pixelWindow(const grk_image& image, const WindowFractions& fractions
           (uint32_t)std::ceil(image.y0 + height * fractions.y1)};
 }
 
-bool runCompositeWindowSequence(const std::string& label, const ReuseStream& stream, bool mercury,
-                                uint32_t cacheStrategy, uint8_t reduce)
+struct ReuseCase
+{
+  grk_decompress_parameters openParams;
+  DecodeStep step;
+};
+
+ReuseCase compositeWindowCase(const std::string& label, uint32_t cacheStrategy, uint8_t reduce)
 {
   grk_decompress_parameters openParams = {};
   openParams.core.tile_cache_strategy = cacheStrategy;
-  auto decodeWindow = [&](grk_object* codec, const grk_header_info& header, size_t step) {
+  auto decodeWindow = [label, openParams, reduce](grk_object* codec, const grk_header_info& header,
+                                                  size_t step) {
     const PixelWindow window = pixelWindow(header.header_image, REUSE_WINDOWS[step]);
     grk_decompress_parameters params = openParams;
     params.core.reduce = reduce;
@@ -608,8 +614,7 @@ bool runCompositeWindowSequence(const std::string& label, const ReuseStream& str
       return DecodeResult{false, {}};
     return decodedImage(label, "the window grk_decompress", grk_decompress_get_image(codec));
   };
-  return runReuseSequence(label, stream, mercury, openParams, std::size(REUSE_WINDOWS),
-                          decodeWindow);
+  return {openParams, decodeWindow};
 }
 
 std::vector<int32_t> copySwaths(grk_object* codec, const grk_header_info& header,
@@ -656,14 +661,14 @@ std::vector<int32_t> copySwaths(grk_object* codec, const grk_header_info& header
   return samples;
 }
 
-bool runSwathWindowSequence(const std::string& label, const ReuseStream& stream, bool mercury,
-                            uint32_t cacheStrategy, uint8_t reduce)
+ReuseCase swathWindowCase(uint32_t cacheStrategy, uint8_t reduce)
 {
   grk_decompress_parameters openParams = {};
   openParams.asynchronous = true;
   openParams.simulate_synchronous = true;
   openParams.core.tile_cache_strategy = cacheStrategy;
-  auto decodeWindow = [&](grk_object* codec, const grk_header_info& header, size_t step) {
+  auto decodeWindow = [openParams, reduce](grk_object* codec, const grk_header_info& header,
+                                           size_t step) {
     const PixelWindow unreduced = pixelWindow(header.header_image, REUSE_WINDOWS[step]);
     auto reduced = [&](uint32_t v) {
       return (uint32_t)(((uint64_t)v + (1u << reduce) - 1) >> reduce);
@@ -686,8 +691,41 @@ bool runSwathWindowSequence(const std::string& label, const ReuseStream& stream,
     grk_decompress_wait(codec, nullptr);
     return result;
   };
-  return runReuseSequence(label, stream, mercury, openParams, std::size(REUSE_WINDOWS),
-                          decodeWindow);
+  return {openParams, decodeWindow};
+}
+
+bool holdsDecodedData(grk_object* codec, const grk_header_info& header)
+{
+  const grk_image* composite = grk_decompress_get_image(codec);
+  for(uint16_t c = 0; c < composite->numcomps; ++c)
+    if(composite->comps[c].data)
+      return true;
+  const uint16_t numTiles = (uint16_t)(header.t_grid_width * header.t_grid_height);
+  for(uint16_t tileIndex = 0; tileIndex < numTiles; ++tileIndex)
+    if(grk_decompress_get_tile_image(codec, tileIndex, false))
+      return true;
+  return false;
+}
+
+// a released codec has to hold no pixels and still decode the next window like a new codec
+bool runReleasedSequence(const std::string& label, const ReuseStream& stream, bool mercury,
+                         const ReuseCase& reuseCase)
+{
+  bool heldPixels = false;
+  auto releasedStep = [&](grk_object* codec, const grk_header_info& header, size_t step) {
+    DecodeResult result = reuseCase.step(codec, header, step);
+    grk_decompress_release_decoded(codec);
+    if(holdsDecodedData(codec, header))
+    {
+      fprintf(stderr, "%s: step %zu still holds pixels after grk_decompress_release_decoded\n",
+              label.c_str(), step);
+      heldPixels = true;
+    }
+    return result;
+  };
+  bool ok = runReuseSequence(label, stream, mercury, reuseCase.openParams, std::size(REUSE_WINDOWS),
+                             releasedStep);
+  return ok && !heldPixels;
 }
 
 bool runTileSequence(const std::string& label, const ReuseStream& stream, bool mercury,
@@ -726,10 +764,16 @@ bool runReuseSequences(const ReuseStream& stream)
       for(uint8_t reduce : reductions)
       {
         std::string reduceLabel = " reduce " + std::to_string(reduce);
-        ok &= runCompositeWindowSequence(label + " composite windows" + reduceLabel, stream,
-                                         mercury, cache.strategy, reduce);
-        ok &= runSwathWindowSequence(label + " swath windows" + reduceLabel, stream, mercury,
-                                     cache.strategy, reduce);
+        std::string compositeLabel = label + " composite windows" + reduceLabel;
+        const std::pair<std::string, ReuseCase> windowCases[] = {
+            {compositeLabel, compositeWindowCase(compositeLabel, cache.strategy, reduce)},
+            {label + " swath windows" + reduceLabel, swathWindowCase(cache.strategy, reduce)}};
+        for(const auto& [caseLabel, reuseCase] : windowCases)
+        {
+          ok &= runReuseSequence(caseLabel, stream, mercury, reuseCase.openParams,
+                                 std::size(REUSE_WINDOWS), reuseCase.step);
+          ok &= runReleasedSequence(caseLabel + " released", stream, mercury, reuseCase);
+        }
       }
       ok &= runTileSequence(label + " tiles", stream, mercury, cache.strategy);
     }
