@@ -1262,10 +1262,6 @@ bool GrkImage::validateICC(void)
   if(!meta || !meta->color.icc_profile_buf)
     return false;
 
-  // check if already validated
-  if(color_space == GRK_CLRSPC_ICC)
-    return true;
-
   // image colour space matches ICC colour space
   bool imageColourSpaceMatchesICCColourSpace = false;
 
@@ -1338,7 +1334,8 @@ bool GrkImage::validateICC(void)
                 getICCColourSpaceString((cmsColorSpaceSignature)iccColourSpace).c_str());
     return false;
   }
-  if(color_space != GRK_CLRSPC_UNKNOWN && !imageColourSpaceMatchesICCColourSpace)
+  if(color_space != GRK_CLRSPC_UNKNOWN && color_space != GRK_CLRSPC_ICC &&
+     !imageColourSpaceMatchesICCColourSpace)
   {
     grklog.warn("Signalled colour space %s doesn't match ICC colour space %s. Ignoring",
                 getColourSpaceString().c_str(),

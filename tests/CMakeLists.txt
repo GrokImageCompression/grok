@@ -594,6 +594,15 @@ if(GRK_DATA_ROOT)
             ${GRK_DATA_ROOT}/input/nonregression/basn6a08.jp2)
 endif()
 
+# lcms reads past the end of the gray buffer when an RGB ICC profile is applied to a one channel palette image
+add_executable(grk_icc_palette_mismatch_test GrkIccPaletteMismatchTest.cpp)
+target_link_libraries(grk_icc_palette_mismatch_test ${GROK_CORE_NAME} spdlog::spdlog)
+if(GRK_DATA_ROOT)
+  add_test(NAME grk_icc_palette_mismatch_test
+    COMMAND grk_icc_palette_mismatch_test
+            ${GRK_DATA_ROOT}/input/nonregression/icc_gray_rgb.jp2)
+endif()
+
 # Regression for an OSS-Fuzz out-of-memory: a stream declaring 58368 quality
 # layers made T2 packet parsing create a block per code block in the precinct.
 # The test fails if peak resident memory exceeds 1 GB.

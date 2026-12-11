@@ -704,6 +704,9 @@ grk_decompress -i @INPUT_NR_PATH@/mono_icc.jp2 -o @TEMP_PATH@/mono_icc.tif
 grk_decompress -i @INPUT_NR_PATH@/mono_icc.jp2 -o @TEMP_PATH@/mono_icc_force.tif --force-rgb
 grk_decompress -i @INPUT_NR_PATH@/mono_icc.jp2 -o @TEMP_PATH@/mono_icc.pgx
 
+# RGB ICC profile with a one channel palette
+grk_decompress -i @INPUT_NR_PATH@/icc_gray_rgb.jp2 -o @TEMP_PATH@/icc_gray_rgb.pgx
+
 grk_decompress -i @INPUT_NR_PATH@/sycc_420_odd_origin_x_coord.jp2 -o @TEMP_PATH@/sycc_420_odd_origin_x_coord.tif
 grk_decompress -i @INPUT_NR_PATH@/sycc_420_odd_origin_x_coord.jp2 -o @TEMP_PATH@/sycc_420_odd_origin_x_coord.png
 grk_decompress -i @INPUT_NR_PATH@/sycc_420_odd_origin_x_coord.jp2 -o @TEMP_PATH@/sycc_420_odd_origin_x_coord.bmp
