@@ -1283,8 +1283,17 @@ uint64_t FileFormatJP2Compress::transcodeCodestream(IStream* srcStream, uint64_t
 
   uint32_t numTileParts = (uint32_t)tileParts.size();
 
+  const bool sourceHasPacketLengths =
+      std::any_of(mainHeaderMarkers.begin(), mainHeaderMarkers.end(),
+                  [](const MainHeaderMarker& m) { return m.type == PLM; }) ||
+      std::any_of(tileParts.begin(), tileParts.end(), [](const TilePartInfo& tp) {
+        return std::any_of(tp.headerMarkers.begin(), tp.headerMarkers.end(),
+                           [](const TilePartHeaderMarker& m) { return m.type == PLT; });
+      });
+  const bool writePlt = write_plt_transcode_ || sourceHasPacketLengths;
+
   // --- Phase 2.5: Extract packet info (if any packet-level feature is active) ---
-  bool needPacketInfo = write_plt_transcode_ || write_sop_transcode_ || write_eph_transcode_ ||
+  bool needPacketInfo = writePlt || write_sop_transcode_ || write_eph_transcode_ ||
                         max_layers_transcode_ > 0 || max_res_transcode_ > 0 ||
                         transcode_prog_order_ != GRK_PROG_UNKNOWN;
 
@@ -1533,7 +1542,7 @@ uint64_t FileFormatJP2Compress::transcodeCodestream(IStream* srcStream, uint64_t
     }
 
     // Compute PLT marker sizes (using adjusted packet lengths)
-    if(write_plt_transcode_)
+    if(writePlt)
     {
       for(uint32_t tpIdx = 0; tpIdx < numTileParts; ++tpIdx)
       {

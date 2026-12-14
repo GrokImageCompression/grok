@@ -15,6 +15,7 @@
  *
  */
 
+#include <algorithm>
 #include <cstdint>
 #include <cstdio>
 #include <filesystem>
@@ -265,10 +266,61 @@ SourceGeometry readGeometry(const std::string& path)
   return geometry;
 }
 
+struct PltCoverage
+{
+  uint32_t tilePartsWithPackets = 0;
+  uint32_t tilePartsWithPlt = 0;
+};
+
+PltCoverage pltCoverage(const std::string& path)
+{
+  std::ifstream file(path, std::ios::binary);
+  const std::vector<uint8_t> bytes((std::istreambuf_iterator<char>(file)),
+                                   std::istreambuf_iterator<char>());
+  const uint32_t MARKER_SOT = 0xFF90;
+  const uint32_t MARKER_SOD = 0xFF93;
+  const uint32_t MARKER_PLT = 0xFF58;
+  auto readU16 = [&bytes](size_t at) { return ((uint32_t)bytes[at] << 8) | bytes[at + 1]; };
+  // T.800 table A.1: markers 0xFF30 to 0xFF3F have no length field
+  auto segmentEnd = [&readU16](size_t at) {
+    const uint32_t marker = readU16(at);
+    return marker >= 0xFF30 && marker <= 0xFF3F ? at + 2 : at + 2 + readU16(at + 2);
+  };
+  const uint8_t SOC_SIZ[] = {0xFF, 0x4F, 0xFF, 0x51};
+  const auto soc = std::search(bytes.begin(), bytes.end(), std::begin(SOC_SIZ), std::end(SOC_SIZ));
+  PltCoverage coverage;
+  if(soc == bytes.end())
+    return coverage;
+  size_t position = (size_t)(soc - bytes.begin()) + 2;
+  while(position + 4 <= bytes.size() && readU16(position) != MARKER_SOT)
+    position = segmentEnd(position);
+  while(position + 12 <= bytes.size() && readU16(position) == MARKER_SOT)
+  {
+    const uint32_t psot = (readU16(position + 6) << 16) | readU16(position + 8);
+    const size_t tilePartEnd = psot ? position + psot : bytes.size() - 2;
+    bool hasPlt = false;
+    size_t marker = position + 12;
+    while(marker + 4 <= bytes.size() && readU16(marker) != MARKER_SOD)
+    {
+      hasPlt = hasPlt || readU16(marker) == MARKER_PLT;
+      marker = segmentEnd(marker);
+    }
+    if(marker + 2 < tilePartEnd)
+      coverage.tilePartsWithPackets++;
+    if(hasPlt)
+      coverage.tilePartsWithPlt++;
+    if(!psot)
+      break;
+    position = tilePartEnd;
+  }
+  return coverage;
+}
+
 bool checkTranscodes(const std::filesystem::path& directory, const std::string& name,
                      const std::string& sourcePath)
 {
   const SourceGeometry geometry = readGeometry(sourcePath);
+  const bool sourceHasPlt = pltCoverage(sourcePath).tilePartsWithPlt > 0;
   bool ok = geometry.numResolutions > 0;
   for(const auto& transcodeCase : TRANSCODE_CASES)
   {
@@ -295,6 +347,14 @@ bool checkTranscodes(const std::filesystem::path& directory, const std::string& 
     if(expected.empty() || actual != expected)
     {
       fprintf(stderr, "%s %s: decoded samples differ\n", name.c_str(), transcodeCase.name);
+      ok = false;
+    }
+    const PltCoverage outputPlt = pltCoverage(output);
+    if((sourceHasPlt || transcodeCase.plt) &&
+       outputPlt.tilePartsWithPlt != outputPlt.tilePartsWithPackets)
+    {
+      fprintf(stderr, "%s %s: tile parts with packets have no PLT\n", name.c_str(),
+              transcodeCase.name);
       ok = false;
     }
   }
