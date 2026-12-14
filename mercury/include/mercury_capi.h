@@ -220,7 +220,7 @@ typedef struct MercuryDecodeParams
  * err_buf (optional): NUL-terminated rejection reason on nullptr return. */
 MercuryPlan* mercury_warp_loom(const MercuryMainHeader* hdr, const MercuryDecodeParams* params,
                                mercury_read_at_fn read_at, void* ctx, uint64_t len,
-                               uint8_t* err_buf, size_t err_cap);
+                               bool local_file, uint8_t* err_buf, size_t err_cap);
 
 /* fd is duplicated internally (caller keeps ownership); reads use pread.
  * Unix only (POSIX fd); on Windows use mercury_warp_loom with a callback. */
@@ -258,8 +258,9 @@ typedef struct MercurySotChainTiles
   const uint8_t* parts_seen;
 } MercurySotChainTiles;
 MercurySotChain* mercury_sot_chain_open(const MercuryMainHeader* hdr, mercury_read_at_fn read_at,
-                                        void* ctx, uint64_t len, const MercurySotChainTiles* tiles,
-                                        uint8_t* err_buf, size_t err_cap);
+                                        void* ctx, uint64_t len, bool local_file,
+                                        const MercurySotChainTiles* tiles, uint8_t* err_buf,
+                                        size_t err_cap);
 #if !defined(_WIN32)
 MercurySotChain* mercury_sot_chain_open_fd(const MercuryMainHeader* hdr, int32_t fd,
                                            const MercurySotChainTiles* tiles, uint8_t* err_buf,

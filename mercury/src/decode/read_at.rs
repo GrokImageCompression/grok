@@ -29,6 +29,10 @@ pub trait ReadAt: Send + Sync {
     fn fetched_run_end(&self, _off: u64) -> Option<u64> {
         None
     }
+
+    fn is_local_file(&self) -> bool {
+        false
+    }
 }
 
 impl<T: ReadAt + ?Sized> ReadAt for &T {
@@ -43,6 +47,10 @@ impl<T: ReadAt + ?Sized> ReadAt for &T {
     fn fetched_run_end(&self, off: u64) -> Option<u64> {
         (**self).fetched_run_end(off)
     }
+
+    fn is_local_file(&self) -> bool {
+        (**self).is_local_file()
+    }
 }
 
 impl<T: ReadAt + ?Sized> ReadAt for Arc<T> {
@@ -56,6 +64,10 @@ impl<T: ReadAt + ?Sized> ReadAt for Arc<T> {
 
     fn fetched_run_end(&self, off: u64) -> Option<u64> {
         (**self).fetched_run_end(off)
+    }
+
+    fn is_local_file(&self) -> bool {
+        (**self).is_local_file()
     }
 }
 
@@ -499,6 +511,9 @@ impl ReadAt for File {
 
     fn extent(&self) -> io::Result<u64> {
         Ok(self.metadata()?.len())
+    }
+    fn is_local_file(&self) -> bool {
+        true
     }
 }
 

@@ -464,16 +464,16 @@ namespace
     {
 #if defined(_WIN32)
       return mercury_warp_loom(&header, &params, win32ReadAt, &readers.win32reader,
-                               readers.win32reader.size(), err, errCap);
+                               readers.win32reader.size(), /*local_file=*/true, err, errCap);
 #else
       return mercury_warp_loom_fd(&header, &params, readers.fd, err, errCap);
 #endif
     }
     if(readers.streamReader.stream)
       return mercury_warp_loom(&header, &params, streamReadAt, &readers.streamReader,
-                               readers.streamReader.size, err, errCap);
+                               readers.streamReader.size, /*local_file=*/false, err, errCap);
     return mercury_warp_loom(&header, &params, memReadAt, &readers.memReader,
-                             readers.memReader.size, err, errCap);
+                             readers.memReader.size, /*local_file=*/false, err, errCap);
   }
 
   MercurySotChain* openSotChain(const MercuryMainHeader& header, MercuryReaders& readers,
@@ -483,16 +483,18 @@ namespace
     {
 #if defined(_WIN32)
       return mercury_sot_chain_open(&header, win32ReadAt, &readers.win32reader,
-                                    readers.win32reader.size(), &tiles, err, errCap);
+                                    readers.win32reader.size(), /*local_file=*/true, &tiles, err,
+                                    errCap);
 #else
       return mercury_sot_chain_open_fd(&header, readers.fd, &tiles, err, errCap);
 #endif
     }
     if(readers.streamReader.stream)
       return mercury_sot_chain_open(&header, streamReadAt, &readers.streamReader,
-                                    readers.streamReader.size, &tiles, err, errCap);
+                                    readers.streamReader.size, /*local_file=*/false, &tiles, err,
+                                    errCap);
     return mercury_sot_chain_open(&header, memReadAt, &readers.memReader, readers.memReader.size,
-                                  &tiles, err, errCap);
+                                  /*local_file=*/false, &tiles, err, errCap);
   }
 
   using SotChainPtr = std::unique_ptr<MercurySotChain, decltype(&mercury_sot_chain_close)>;
@@ -854,7 +856,7 @@ namespace
       }
       if(tile.bytes)
         return mercury_warp_loom(&tileHeader, &params, tileBytesReadAt, tile.bytes.get(),
-                                 tileByteSource->size, err, errCap);
+                                 tileByteSource->size, /*local_file=*/false, err, errCap);
       return warpPlan(tileHeader, params, *readers, err, errCap);
     }
 
