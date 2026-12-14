@@ -394,6 +394,7 @@ struct StreamWin<'f> {
     /// Valid bytes in buf.
     valid: usize,
     header_bytes_since_refill: usize,
+    kept: Option<Vec<FetchedRun>>,
 }
 
 const WIN_SIZE: usize = 4 << 20;
@@ -409,7 +410,33 @@ impl<'f> StreamWin<'f> {
             buf_off: 0,
             valid: 0,
             header_bytes_since_refill: 0,
+            kept: None,
         })
+    }
+
+    fn keeping(file: &'f dyn ReadAt) -> std::io::Result<Self> {
+        Ok(StreamWin {
+            kept: Some(Vec::new()),
+            ..Self::warp(file)?
+        })
+    }
+
+    fn into_kept(mut self) -> Vec<FetchedRun> {
+        self.keep_window();
+        self.kept.unwrap_or_default()
+    }
+
+    fn keep_window(&mut self) {
+        let Some(kept) = &mut self.kept else {
+            return;
+        };
+        if self.valid == 0 {
+            return;
+        }
+        let mut window = std::mem::take(&mut self.buf);
+        window.truncate(self.valid);
+        kept.push((self.buf_off, window));
+        self.valid = 0;
     }
 
     fn byte_at(&mut self, off: u64) -> std::io::Result<u8> {
@@ -426,6 +453,7 @@ impl<'f> StreamWin<'f> {
             if let Some(run_end) = self.file.fetched_run_end(off) {
                 n = n.min((run_end - off) as usize);
             }
+            self.keep_window();
             if self.buf.len() < n {
                 self.buf.resize(n, 0);
             }
@@ -871,6 +899,7 @@ pub fn draft(
     plt_use: PltUse,
     window: Option<Dims>,
     int16_irreversible: bool,
+    keep_header_windows: bool,
 ) -> Result<Drafted, DecodeError> {
     // The host codec parsed the main header (SIZ/COD/QCD/QCC) and handed it in;
     // mercury only walks the SOT/tile-part chain and the packet headers below.
@@ -968,7 +997,12 @@ pub fn draft(
 
     // --- per-tile plans ---
     let main_cod = Arc::new(hdr.cod.clone());
-    let mut win = StreamWin::warp(file).map_err(io_snag)?;
+    let mut win = if keep_header_windows {
+        StreamWin::keeping(file)
+    } else {
+        StreamWin::warp(file)
+    }
+    .map_err(io_snag)?;
     let mut tiles: Vec<Option<Box<TilePlan>>> = (0..num_tiles).map(|_| None).collect();
     let mut fetched: Vec<FetchedRun> = Vec::new();
     let mut feed: Option<TileFeed> = None;
@@ -1052,6 +1086,7 @@ pub fn draft(
             win: tile_wins,
         }));
     }
+    fetched.extend(win.into_kept());
 
     // Bound then subtract, matching grok's GrkImage::subsampleAndReduce:
     // reducing the difference instead would be off by one on odd origins.
@@ -2616,6 +2651,7 @@ mod tests {
             plt_use,
             window,
             int16_irreversible,
+            false,
         )
         .map(|drafted| drafted.plan)
     }
@@ -4194,6 +4230,7 @@ mod tests {
             },
             window,
             false,
+            false,
         )
         .expect("fetched plan must build");
         assert_eq!(block_offsets(&plan), block_offsets(&parallel));
@@ -4215,6 +4252,47 @@ mod tests {
             let mut from_stream = vec![0u8; from_runs.len()];
             stream.draw_at(&mut from_stream, range.start).unwrap();
             assert_eq!(from_runs, from_stream);
+        }
+    }
+
+    #[test]
+    fn kept_header_windows_serve_the_block_fetch_without_reading_again() {
+        use crate::decode::read_at::fetch_missing_runs;
+        use std::sync::atomic::Ordering::Relaxed;
+        let packets = many_precinct_packets();
+        let stream = assemble_stream(&packets, &[]);
+        let hdr = many_precinct_header();
+        let window = Some(Dims {
+            x0: 0,
+            y0: 0,
+            x1: 24,
+            y1: 16,
+        });
+        let file = CountingFile {
+            bytes: stream.clone(),
+            bytes_read: Default::default(),
+            reads: Default::default(),
+        };
+        let Drafted { plan, fetched, .. } =
+            draft(&file, &hdr, 0, 0, PltUse::InOrder, window, false, true)
+                .expect("in-order plan must build");
+        assert!(!fetched.is_empty());
+        let read_by_plan = file.bytes_read.load(Relaxed);
+        let runs = fetch_missing_runs(&file, plan.coded_runs(FETCH_GAP_BYTES), fetched, 1)
+            .expect("in-memory reads succeed");
+        assert_eq!(file.bytes_read.load(Relaxed), read_by_plan);
+        let fetched_only = FetchedRuns::over(Vec::<u8>::new(), runs);
+        let block_ranges = plan.coded_runs(0);
+        assert!(!block_ranges.is_empty());
+        for range in block_ranges {
+            let mut from_runs = vec![0u8; (range.end - range.start) as usize];
+            fetched_only
+                .draw_at(&mut from_runs, range.start)
+                .expect("block bytes lie in the kept windows");
+            assert_eq!(
+                from_runs[..],
+                stream[range.start as usize..range.end as usize]
+            );
         }
     }
 
@@ -4277,7 +4355,7 @@ mod tests {
                             draft_plan(&stream, &hdr, 0, 0, PltUse::InOrder, window, false)
                                 .expect("in-order plan must build");
                         let Drafted { plan, feed, .. } =
-                            draft(&stream, &hdr, 0, 0, plt_use, window, false)
+                            draft(&stream, &hdr, 0, 0, plt_use, window, false, false)
                                 .expect("fed plan must build");
                         match feed.expect("PLT lengths give a fed plan a packet feed") {
                             TileFeed::Streamed(feed) => {
@@ -4335,7 +4413,7 @@ mod tests {
         stream.truncate(stream.len() / 2);
         hdr.codestream_len = stream.len() as u64;
         let Err(DecodeError::Logic(msg)) =
-            draft(&stream, &hdr, 0, 0, PltUse::Streamed, None, false)
+            draft(&stream, &hdr, 0, 0, PltUse::Streamed, None, false, false)
         else {
             panic!("PLT lengths past the tile-part data must reject the plan");
         };

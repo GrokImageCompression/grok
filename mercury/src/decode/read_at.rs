@@ -160,6 +160,60 @@ pub fn fetch_runs(
     Ok(fetched)
 }
 
+fn missing_ranges(ranges: Vec<Range<u64>>, held: &[FetchedRun]) -> Vec<Range<u64>> {
+    let held = merge_ranges(
+        held.iter()
+            .map(|(start, bytes)| *start..*start + bytes.len() as u64)
+            .collect(),
+        0,
+    );
+    let mut missing = Vec::new();
+    for range in ranges {
+        let mut start = range.start;
+        let first = held.partition_point(|h| h.end <= start);
+        for h in held[first..].iter().take_while(|h| h.start < range.end) {
+            if h.start > start {
+                missing.push(start..h.start);
+            }
+            start = start.max(h.end);
+        }
+        if start < range.end {
+            missing.push(start..range.end);
+        }
+    }
+    missing
+}
+
+fn join_runs(mut runs: Vec<FetchedRun>) -> Vec<FetchedRun> {
+    runs.sort_unstable_by_key(|(start, _)| *start);
+    let mut joined: Vec<FetchedRun> = Vec::with_capacity(runs.len());
+    for (start, bytes) in runs {
+        let end = start + bytes.len() as u64;
+        match joined.last_mut() {
+            Some((last_start, last)) if start <= *last_start + last.len() as u64 => {
+                let last_end = *last_start + last.len() as u64;
+                if end > last_end {
+                    last.extend_from_slice(&bytes[(last_end - start) as usize..]);
+                }
+            }
+            _ => joined.push((start, bytes)),
+        }
+    }
+    joined
+}
+
+pub fn fetch_missing_runs(
+    source: &dyn ReadAt,
+    ranges: Vec<Range<u64>>,
+    held: Vec<FetchedRun>,
+    threads: usize,
+) -> io::Result<Vec<FetchedRun>> {
+    let missing = missing_ranges(ranges, &held);
+    let mut runs = held;
+    runs.extend(fetch_runs(source, &missing, threads)?);
+    Ok(join_runs(runs))
+}
+
 pub struct FetchedRuns<S> {
     runs: Vec<FetchedRun>,
     source: S,
@@ -561,6 +615,18 @@ mod tests {
             assert_eq!(*start, run.start);
             assert_eq!(bytes[..], source[run.start as usize..run.end as usize]);
         }
+    }
+
+    #[test]
+    fn missing_runs_fill_the_gaps_between_held_runs_into_one_run() {
+        let source: Vec<u8> = (0..1000).map(|i| (i % 251) as u8).collect();
+        let held = vec![
+            (100, source[100..200].to_vec()),
+            (300, source[300..400].to_vec()),
+        ];
+        let runs = fetch_missing_runs(&source, vec![150..350, 380..450], held, 1)
+            .expect("in-memory reads succeed");
+        assert_eq!(runs, vec![(100, source[100..450].to_vec())]);
     }
 
     #[test]
