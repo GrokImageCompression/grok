@@ -43,10 +43,14 @@ IStream* StreamGenerator::createCallbackStream(void)
     doubleBufferLen = std::min(doubleBufferLen, streamParams_.stream_len);
   }
 
-  size_t initialDoubleBufferLen =
-      readStream ? std::max(doubleBufferLen,
-                            getInitialDoubleBufferLength(streamParams_.initial_double_buffer_len))
-                 : 0;
+  const bool largeInitialRead =
+      streamParams_.from_network || streamParams_.initial_double_buffer_len;
+  size_t initialDoubleBufferLen = 0;
+  if(readStream && largeInitialRead)
+    initialDoubleBufferLen = std::max(
+        doubleBufferLen, getInitialDoubleBufferLength(streamParams_.initial_double_buffer_len));
+  else if(readStream)
+    initialDoubleBufferLen = doubleBufferLen;
 
   if(streamParams_.stream_len && readStream)
   {
