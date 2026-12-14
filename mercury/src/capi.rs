@@ -43,7 +43,7 @@ use crate::decode::plan::{
     SotChainCursor, SotWalk, TileFeed, TlmEntry,
 };
 use crate::decode::read_at::{
-    fetch_runs, ConsumedRuns, FetchedRuns, FilledRuns, LateFetchedRuns, ReadAt, FETCH_GAP_BYTES,
+    fetch_missing_runs, ConsumedRuns, FetchedRuns, FilledRuns, LateFetchedRuns, ReadAt, FETCH_GAP_BYTES,
 };
 use crate::decode::stripe_decoder::{BlockCoder, MercuryStripeBlockInfo};
 use crate::decode::window::intersect;
@@ -593,6 +593,7 @@ fn assemble_plan(
     let fetch_in_feed = !params.is_null() && unsafe { (*params).fetch_in_feed };
     let single_tile = header.siz.tiles_across() * header.siz.tiles_down() == 1;
     let reduced_tiles = fetch_window && reduce > 0 && !single_tile;
+    let fetches_block_bytes = window_cuts_a_tile || reduced_tiles;
     let plt = match plt {
         PltUse::Ignore => PltUse::Ignore,
         _ if stream_packets && single_tile => PltUse::Streamed,
@@ -625,6 +626,7 @@ fn assemble_plan(
             plt,
             window,
             int16_irreversible,
+            fetches_block_bytes,
         )
     }));
     match r {
@@ -680,22 +682,19 @@ fn assemble_plan(
                 }
                 None => {}
             }
-            if !window_cuts_a_tile && !reduced_tiles {
+            if !fetches_block_bytes {
                 return Box::into_raw(Box::new(MercuryPlan {
                     plan,
                     src,
                     feed: None,
                 }));
             }
-            let fetched = if fetched.is_empty() {
-                fetch_runs(
-                    &*src,
-                    &plan.coded_runs(FETCH_GAP_BYTES),
-                    fetch_threads as usize,
-                )
-            } else {
-                Ok(fetched)
-            };
+            let fetched = fetch_missing_runs(
+                &*src,
+                plan.coded_runs(FETCH_GAP_BYTES),
+                fetched,
+                fetch_threads as usize,
+            );
             match fetched {
                 Ok(fetched) => Box::into_raw(Box::new(MercuryPlan {
                     plan,
