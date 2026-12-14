@@ -612,6 +612,7 @@ pub struct SotChainCursor {
     parts_charted: u64,
     bytes_charted: u64,
     consecutive_slow_reads: u32,
+    local_file: bool,
 }
 
 // SOT windows made TCI cold regions (43 KB tile-parts) 2.5x faster and 650 KB tile-parts slower
@@ -645,6 +646,7 @@ impl SotChainCursor {
             parts_charted: 0,
             bytes_charted: 0,
             consecutive_slow_reads: 0,
+            local_file: file.is_local_file(),
         })
     }
 
@@ -695,7 +697,8 @@ impl SotChainCursor {
             && self.bytes_charted / self.parts_charted < SOT_WINDOW_BYTES / 2;
         let window_len = SOT_WINDOW_BYTES.min(self.codestream_end.saturating_sub(sot_pos));
         // warm TCI regions ran 1.3x slower copying 35 MB of cached window bytes per region
-        if !short_parts
+        if !self.local_file
+            || !short_parts
             || window_len < 12
             || self.consecutive_slow_reads < SLOW_SOT_READS_BEFORE_WINDOWS
         {
@@ -4649,6 +4652,7 @@ mod tests {
         bytes: Vec<u8>,
         reads: std::sync::atomic::AtomicU32,
         slow_read: fn(u32) -> bool,
+        local_file: bool,
     }
 
     impl ReadAt for CountingReader {
@@ -4664,6 +4668,10 @@ mod tests {
 
         fn extent(&self) -> std::io::Result<u64> {
             Ok(self.bytes.len() as u64)
+        }
+
+        fn is_local_file(&self) -> bool {
+            self.local_file
         }
     }
 
@@ -4683,6 +4691,7 @@ mod tests {
             bytes,
             reads: std::sync::atomic::AtomicU32::new(0),
             slow_read: |_| false,
+            local_file: true,
         }
     }
 
@@ -4715,6 +4724,21 @@ mod tests {
             (0..=5).collect::<Vec<_>>()
         );
         assert_eq!(file.reads.into_inner(), SLOW_SOT_READS_BEFORE_WINDOWS + 1);
+    }
+
+    #[test]
+    fn chart_reads_slow_short_tile_parts_of_a_callback_source_one_sot_at_a_time() {
+        let file = CountingReader {
+            slow_read: |_| true,
+            local_file: false,
+            ..sot_chain(1, SHORT_PART_BYTES)
+        };
+        let parts = chart_tile_parts(&file, &header(), &only_tile(5)).expect("chain charts");
+        assert_eq!(
+            parts.iter().map(|p| p.tile).collect::<Vec<_>>(),
+            (0..=5).collect::<Vec<_>>()
+        );
+        assert_eq!(file.reads.into_inner(), 6);
     }
 
     #[test]

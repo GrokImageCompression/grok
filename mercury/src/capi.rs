@@ -477,6 +477,7 @@ struct CallbackReader {
     read_at: MercuryReadAtFn,
     ctx: *mut c_void,
     len: u64,
+    local_file: bool,
 }
 
 // The read_at contract requires concurrent callability; ctx travels with it.
@@ -494,6 +495,10 @@ impl ReadAt for CallbackReader {
 
     fn extent(&self) -> io::Result<u64> {
         Ok(self.len)
+    }
+
+    fn is_local_file(&self) -> bool {
+        self.local_file
     }
 }
 
@@ -757,6 +762,7 @@ pub extern "C" fn mercury_warp_loom(
     read_at: Option<MercuryReadAtFn>,
     ctx: *mut c_void,
     len: u64,
+    local_file: bool,
     err_buf: *mut u8,
     err_cap: usize,
 ) -> *mut MercuryPlan {
@@ -767,7 +773,12 @@ pub extern "C" fn mercury_warp_loom(
     assemble_plan(
         hdr,
         params,
-        Arc::new(CallbackReader { read_at, ctx, len }),
+        Arc::new(CallbackReader {
+            read_at,
+            ctx,
+            len,
+            local_file,
+        }),
         err_buf,
         err_cap,
     )
@@ -872,6 +883,7 @@ pub extern "C" fn mercury_sot_chain_open(
     read_at: Option<MercuryReadAtFn>,
     ctx: *mut c_void,
     len: u64,
+    local_file: bool,
     tiles: *const MercurySotChainTiles,
     err_buf: *mut u8,
     err_cap: usize,
@@ -882,7 +894,12 @@ pub extern "C" fn mercury_sot_chain_open(
     };
     open_sot_chain(
         hdr,
-        Arc::new(CallbackReader { read_at, ctx, len }),
+        Arc::new(CallbackReader {
+            read_at,
+            ctx,
+            len,
+            local_file,
+        }),
         tiles,
         err_buf,
         err_cap,
