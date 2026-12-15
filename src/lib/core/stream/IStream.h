@@ -26,6 +26,8 @@
 namespace grk
 {
 
+typedef size_t (*readCallback)(uint8_t* buffer, size_t numBytes, void* user_data);
+
 /*src/lib/core/t1
  * Callback function prototype for zero copy read function
  */
@@ -39,22 +41,23 @@ typedef size_t (*readZeroCopyCallback)(uint8_t** buffer, size_t numBytes, void* 
 struct StreamCallbacks
 {
   explicit StreamCallbacks(grk_stream_params* streamParams)
-      : StreamCallbacks(streamParams->read_fn, nullptr, streamParams->seek_fn,
-                        streamParams->write_fn)
+      : StreamCallbacks(nullptr, nullptr, streamParams->seek_fn, streamParams->write_fn)
   {
     readAtCallback_ = streamParams->read_at_fn;
+    readsCannotOverlap_ = streamParams->reads_cannot_overlap;
   }
-  StreamCallbacks(grk_stream_read_fn rcb, readZeroCopyCallback zcrcb, grk_stream_seek_fn scb,
+  StreamCallbacks(readCallback rcb, readZeroCopyCallback zcrcb, grk_stream_seek_fn scb,
                   grk_stream_write_fn wcb)
       : readCallback_(rcb), readZeroCopyCallback_(zcrcb), seekCallback_(scb), writeCallback_(wcb)
   {}
   StreamCallbacks() : StreamCallbacks(nullptr, nullptr, nullptr, nullptr) {}
 
-  grk_stream_read_fn readCallback_;
+  readCallback readCallback_;
   readZeroCopyCallback readZeroCopyCallback_;
   grk_stream_seek_fn seekCallback_;
   grk_stream_write_fn writeCallback_;
   grk_stream_read_at_fn readAtCallback_ = nullptr;
+  bool readsCannotOverlap_ = false;
 };
 
 class IFetcher;

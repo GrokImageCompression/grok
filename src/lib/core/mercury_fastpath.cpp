@@ -288,7 +288,7 @@ namespace
     auto* self = static_cast<StreamReader*>(ctx);
     if(self->concurrent)
       return self->stream->readAt(off, buf, (size_t)len) ? 1 : 0;
-    // grk_stream_read_fn and grk_stream_seek_fn share one cursor in user_data
+    // reads_cannot_overlap sources and curl fetchers have one read cursor
     std::lock_guard<std::mutex> lock(self->mutex);
     return self->stream->readAt(off, buf, (size_t)len) ? 1 : 0;
   }

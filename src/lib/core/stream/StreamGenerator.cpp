@@ -35,10 +35,15 @@ namespace grk
 
 IStream* StreamGenerator::createCallbackStream(void)
 {
-  bool readStream = streamParams_.read_fn;
+  bool readStream = streamParams_.read_at_fn;
+  if(readStream && !streamParams_.stream_len)
+  {
+    grklog.error("stream_len is required when read_at_fn is set.");
+    return nullptr;
+  }
   size_t doubleBufferLen = getDoubleBufferLength(streamParams_.double_buffer_len);
 
-  if(streamParams_.stream_len && readStream)
+  if(readStream)
   {
     doubleBufferLen = std::min(doubleBufferLen, streamParams_.stream_len);
   }
@@ -52,7 +57,7 @@ IStream* StreamGenerator::createCallbackStream(void)
   else if(readStream)
     initialDoubleBufferLen = doubleBufferLen;
 
-  if(streamParams_.stream_len && readStream)
+  if(readStream)
   {
     initialDoubleBufferLen = std::min(initialDoubleBufferLen, streamParams_.stream_len);
   }

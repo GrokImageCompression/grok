@@ -549,15 +549,6 @@ typedef void (*grk_io_register_reclaim_callback)(grk_io_init io_init,
 typedef bool (*grk_io_pixels_callback)(uint32_t worker_id, grk_io_buf buffer, void* user_data);
 
 /**
- * @brief Read stream callback
- * @param buffer buffer to write stream to
- * @param numBytes number of bytes to write to buffer
- * @param user_data user data
- *
- */
-typedef size_t (*grk_stream_read_fn)(uint8_t* buffer, size_t numBytes, void* user_data);
-
-/**
  * @brief Write stream callback
  * @param buffer buffer to read stream from
  * @param numBytes number of bytes to read from buffer
@@ -573,8 +564,19 @@ typedef size_t (*grk_stream_write_fn)(const uint8_t* buffer, size_t numBytes, vo
  */
 typedef bool (*grk_stream_seek_fn)(uint64_t offset, void* user_data);
 
-typedef bool (*grk_stream_read_at_fn)(uint8_t* buffer, size_t numBytes, uint64_t offset,
-                                      void* user_data);
+/**
+ * @brief Positioned read callback
+ * Calls overlap on several threads unless reads_cannot_overlap is set
+ * in @ref grk_stream_params.
+ * @param buffer buffer to write stream to
+ * @param numBytes number of bytes to write to buffer, never past stream_len
+ * @param offset absolute stream offset of the first byte
+ * @param user_data user data
+ * @return number of bytes read, less than numBytes only at the end of the stream
+ * or on failure
+ */
+typedef size_t (*grk_stream_read_at_fn)(uint8_t* buffer, size_t numBytes, uint64_t offset,
+                                        void* user_data);
 
 /**
  * @brief Free user data callback
@@ -609,9 +611,10 @@ typedef struct _grk_stream_params
   size_t buf_compressed_len; /* length of compressed stream (set by compressor, not client) */
 
   /* 3. Callback Streaming */
-  grk_stream_read_fn read_fn; /* read function */
+  grk_stream_read_at_fn read_at_fn; /* positioned read function, for read stream */
+  bool reads_cannot_overlap; /* true if read_at_fn calls must not run at the same time */
   grk_stream_write_fn write_fn; /* write function */
-  grk_stream_seek_fn seek_fn; /* seek function */
+  grk_stream_seek_fn seek_fn; /* seek function, for write stream */
   grk_stream_free_user_data_fn free_user_data_fn; /* optional */
   void* user_data; /* user data */
   size_t stream_len; /* mandatory for read stream */
@@ -686,12 +689,6 @@ typedef struct _grk_stream_params
    * Recommendation: leave disabled unless benchmarking shows a clear benefit
    * for your specific server and workload. */
   bool http2_multiplex;
-
-  /* 15 Positioned read for callback streaming (optional).
-   * Fills buffer with numBytes from absolute offset without moving the
-   * read_fn/seek_fn cursor, and returns true only if all numBytes were read.
-   * Grok calls it concurrently from many threads. */
-  grk_stream_read_at_fn read_at_fn;
 
 } grk_stream_params;
 

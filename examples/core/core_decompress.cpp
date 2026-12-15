@@ -96,55 +96,33 @@ const std::string fileType = ".bmp";
 struct ReadStreamInfoExample
 {
   explicit ReadStreamInfoExample(grk_stream_params* streamParams)
-      : streamParams_(streamParams), data_(nullptr), dataLen_(0), offset_(0), fp_(nullptr)
+      : streamParams_(streamParams), data_(nullptr), dataLen_(0), fp_(nullptr)
   {}
   grk_stream_params* streamParams_;
   uint8_t* data_;
   size_t dataLen_;
-  size_t offset_;
   FILE* fp_;
 };
 
 static size_t sReadBytes = 0;
 static size_t sReadCount = 0;
-static size_t stream_read_fn(uint8_t* buffer, size_t numBytes, void* user_data)
+static size_t stream_read_at_fn(uint8_t* buffer, size_t numBytes, uint64_t offset, void* user_data)
 {
   auto sinfo = (ReadStreamInfoExample*)user_data;
-  size_t readBytes = numBytes;
+  size_t readBytes = 0;
   if(sinfo->data_)
   {
-    size_t bytesAvailable = sinfo->dataLen_ - sinfo->offset_;
-    readBytes = std::min(numBytes, bytesAvailable);
+    if(offset < sinfo->dataLen_)
+      readBytes = std::min(numBytes, sinfo->dataLen_ - (size_t)offset);
+    memcpy(buffer, sinfo->data_ + offset, readBytes);
   }
-  if(readBytes)
+  else if(fseek(sinfo->fp_, (long int)offset, SEEK_SET) == 0)
   {
-    if(sinfo->data_)
-      memcpy(buffer, sinfo->data_ + sinfo->offset_, readBytes);
-    else if(sinfo->fp_)
-    {
-      readBytes = fread(buffer, 1, readBytes, sinfo->fp_);
-    }
-    sReadBytes += readBytes;
-    sReadCount++;
+    readBytes = fread(buffer, 1, numBytes, sinfo->fp_);
   }
+  sReadBytes += readBytes;
+  sReadCount++;
   return readBytes;
-}
-
-static bool stream_seek_fn(uint64_t offset, void* user_data)
-{
-  auto sinfo = (ReadStreamInfoExample*)user_data;
-  if(offset <= sinfo->dataLen_)
-    sinfo->offset_ = offset;
-  else
-    sinfo->offset_ = sinfo->dataLen_;
-  if(sinfo->fp_)
-  {
-    return fseek(sinfo->fp_, (long int)offset, SEEK_SET) == 0;
-  }
-  else
-  {
-    return true;
-  }
 }
 
 class ChronoTimer
@@ -744,8 +722,9 @@ int main([[maybe_unused]] int argc, [[maybe_unused]] const char** argv)
 
   if(useCallbacks)
   {
-    streamParams.seek_fn = stream_seek_fn;
-    streamParams.read_fn = stream_read_fn;
+    streamParams.read_at_fn = stream_read_at_fn;
+    // the file cursor and the read counters are shared by every call
+    streamParams.reads_cannot_overlap = true;
     streamParams.user_data = &sinfo;
     if(fromBuffer)
     {

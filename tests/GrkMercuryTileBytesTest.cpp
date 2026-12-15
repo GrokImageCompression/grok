@@ -106,30 +106,18 @@ std::vector<uint8_t> compress(void)
 struct CallbackSource
 {
   const std::vector<uint8_t>* bytes = nullptr;
-  uint64_t offset = 0;
   std::atomic<uint64_t> reads{0};
 };
 
-size_t callbackRead(uint8_t* buffer, size_t numBytes, void* userData)
+size_t callbackReadAt(uint8_t* buffer, size_t numBytes, uint64_t offset, void* userData)
 {
   auto* source = static_cast<CallbackSource*>(userData);
   source->reads++;
-  uint64_t total = source->bytes->size();
-  if(source->offset >= total)
+  if(offset >= source->bytes->size())
     return 0;
-  size_t toCopy = (size_t)std::min<uint64_t>(numBytes, total - source->offset);
-  memcpy(buffer, source->bytes->data() + source->offset, toCopy);
-  source->offset += toCopy;
-  return toCopy;
-}
-
-bool callbackSeek(uint64_t offset, void* userData)
-{
-  auto* source = static_cast<CallbackSource*>(userData);
-  if(offset > source->bytes->size())
-    return false;
-  source->offset = offset;
-  return true;
+  size_t copied = std::min(numBytes, (size_t)(source->bytes->size() - offset));
+  memcpy(buffer, source->bytes->data() + offset, copied);
+  return copied;
 }
 
 bool swathsMatch(const char* label, grk_stream_params& stream)
@@ -213,8 +201,7 @@ int main(void)
   CallbackSource source;
   source.bytes = &bytes;
   grk_stream_params stream = {};
-  stream.read_fn = callbackRead;
-  stream.seek_fn = callbackSeek;
+  stream.read_at_fn = callbackReadAt;
   stream.user_data = &source;
   stream.stream_len = bytes.size();
   if(bytes.empty())

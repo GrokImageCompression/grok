@@ -21,6 +21,7 @@
 #include <unistd.h>
 
 #include <algorithm>
+#include <atomic>
 #include <chrono>
 #include <cstdint>
 #include <cstdio>
@@ -40,29 +41,21 @@ struct CallbackFile
 {
   int fd = -1;
   uint64_t size = 0;
-  uint64_t position = 0;
-  uint64_t readCalls = 0;
-  uint64_t readBytes = 0;
-  uint64_t largestRead = 0;
+  std::atomic<uint64_t> readCalls{0};
+  std::atomic<uint64_t> readBytes{0};
+  std::atomic<uint64_t> largestRead{0};
 };
 
-size_t readCallback(uint8_t* buffer, size_t bytes, void* userData)
+size_t readAtCallback(uint8_t* buffer, size_t bytes, uint64_t offset, void* userData)
 {
   auto& file = *static_cast<CallbackFile*>(userData);
   file.readCalls++;
-  file.largestRead = std::max<uint64_t>(file.largestRead, bytes);
-  ssize_t got = pread(file.fd, buffer, bytes, static_cast<off_t>(file.position));
-  if(got <= 0)
-    return 0;
-  file.position += static_cast<uint64_t>(got);
-  file.readBytes += static_cast<uint64_t>(got);
-  return static_cast<size_t>(got);
-}
-
-bool seekCallback(uint64_t offset, void* userData)
-{
-  static_cast<CallbackFile*>(userData)->position = offset;
-  return true;
+  file.readBytes += bytes;
+  uint64_t largest = file.largestRead;
+  while(bytes > largest && !file.largestRead.compare_exchange_weak(largest, bytes))
+    ;
+  ssize_t got = pread(file.fd, buffer, bytes, static_cast<off_t>(offset));
+  return got > 0 ? static_cast<size_t>(got) : 0;
 }
 
 uint64_t decodeSwaths(grk_object* codec, const grk_image& image, uint32_t swathRows, bool checksum)
@@ -118,8 +111,7 @@ int decode(const std::string& input, const std::string& source, bool checksum)
     if(file.fd < 0 || fstat(file.fd, &info) != 0)
       throw std::runtime_error("cannot open " + input);
     file.size = static_cast<uint64_t>(info.st_size);
-    streamParams.read_fn = readCallback;
-    streamParams.seek_fn = seekCallback;
+    streamParams.read_at_fn = readAtCallback;
     streamParams.user_data = &file;
     streamParams.stream_len = file.size;
   }
@@ -155,8 +147,8 @@ int decode(const std::string& input, const std::string& source, bool checksum)
   getrusage(RUSAGE_SELF, &usage);
   printf("{\"ms\": %.1f, \"rss_mb\": %.1f, \"read_calls\": %llu, \"read_bytes\": %llu, "
          "\"largest_read\": %llu, \"checksum\": %llu}\n",
-         ms, usage.ru_maxrss / 1024.0, (unsigned long long)file.readCalls,
-         (unsigned long long)file.readBytes, (unsigned long long)file.largestRead,
+         ms, usage.ru_maxrss / 1024.0, (unsigned long long)file.readCalls.load(),
+         (unsigned long long)file.readBytes.load(), (unsigned long long)file.largestRead.load(),
          (unsigned long long)sum);
   if(file.fd >= 0)
     close(file.fd);

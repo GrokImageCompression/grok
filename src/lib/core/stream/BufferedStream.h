@@ -195,7 +195,7 @@ struct BufferedStream : public IStream
   bool readAt(uint64_t offset, uint8_t* buffer, size_t len) override
   {
     if(callbacks_.readAtCallback_)
-      return callbacks_.readAtCallback_(buffer, len, offset, userData_);
+      return callbacks_.readAtCallback_(buffer, len, offset, userData_) == len;
     if(!callbacks_.seekCallback_(offset, userData_))
       return false;
     size_t done = 0;
@@ -213,7 +213,7 @@ struct BufferedStream : public IStream
 
   bool readAtIsConcurrent() override
   {
-    return callbacks_.readAtCallback_ != nullptr;
+    return callbacks_.readAtCallback_ && !callbacks_.readsCannotOverlap_;
   }
 
   bool write8u(uint8_t value) override
@@ -326,7 +326,7 @@ struct BufferedStream : public IStream
    */
   bool hasSeek() override
   {
-    return callbacks_.seekCallback_ != nullptr;
+    return callbacks_.seekCallback_ || callbacks_.readAtCallback_;
   }
 
   bool supportsZeroCopy() override
@@ -355,6 +355,14 @@ struct BufferedStream : public IStream
   }
 
 private:
+  size_t readMedia(uint8_t* buffer, size_t len)
+  {
+    if(!callbacks_.readAtCallback_)
+      return callbacks_.readCallback_(buffer, len, userData_);
+    len = (size_t)std::min<uint64_t>(len, numBytesLeft());
+    return len ? callbacks_.readAtCallback_(buffer, len, streamOffset_, userData_) : 0;
+  }
+
   /**
    * @brief Reads bytes from stream.
    * passing in nullptr for buffer will execute a zero-copy read
@@ -446,8 +454,7 @@ private:
       buf_->set_num_elts(originalBufferLength_);
     while(true)
     {
-      bufferedBytes_ =
-          callbacks_.readCallback_(buf_->currPtr(buf_->num_elts()), buf_->num_elts(), userData_);
+      bufferedBytes_ = readMedia(buf_->currPtr(buf_->num_elts()), buf_->num_elts());
       // sanity check on external read function
       if(bufferedBytes_ > buf_->num_elts())
       {
@@ -507,7 +514,7 @@ private:
     size_t remaining = len;
     while(true)
     {
-      auto buffered_bytes = callbacks_.readCallback_(buffer, remaining, userData_);
+      auto buffered_bytes = readMedia(buffer, remaining);
       // sanity check on external read function
       if(buffered_bytes > remaining)
       {
@@ -603,7 +610,7 @@ private:
     // 2. Since we can't seek in buffer, we must invalidate
     //  buffer contents and seek in media
     invalidateBuffer();
-    if(!(callbacks_.seekCallback_(offset, userData_)))
+    if(!callbacks_.readAtCallback_ && !callbacks_.seekCallback_(offset, userData_))
     {
       status_ |= GROK_STREAM_STATUS_END;
       return false;

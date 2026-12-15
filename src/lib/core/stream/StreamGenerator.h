@@ -62,10 +62,10 @@ public:
     streamParams_.buf_len = src->buf_len;
     streamParams_.buf_compressed_len = src->buf_compressed_len;
 
-    streamParams_.read_fn = src->read_fn;
+    streamParams_.read_at_fn = src->read_at_fn;
+    streamParams_.reads_cannot_overlap = src->reads_cannot_overlap;
     streamParams_.write_fn = src->write_fn;
     streamParams_.seek_fn = src->seek_fn;
-    streamParams_.read_at_fn = src->read_at_fn;
     streamParams_.free_user_data_fn = src->free_user_data_fn;
     streamParams_.user_data = src->user_data; // Shallow copy
     streamParams_.stream_len = src->stream_len;
@@ -91,7 +91,7 @@ public:
       return createBufferStream(streamParams_.is_read_stream);
     }
 
-    if(streamParams_.read_fn || streamParams_.write_fn)
+    if(streamParams_.read_at_fn || streamParams_.write_fn)
     {
       return createCallbackStream();
     }
@@ -105,7 +105,7 @@ public:
                          file.starts_with("/vsis3/") || file.starts_with("/vsicurl/") ||
                          file.starts_with("/vsiaz/") || file.starts_with("/vsiadls/") ||
                          file.starts_with("/vsigs/");
-        if(isNetwork && !streamParams_.read_fn)
+        if(isNetwork)
           return createCurlFetchStream();
       }
       return createFileStream();

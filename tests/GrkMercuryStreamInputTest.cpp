@@ -15,6 +15,7 @@
  *
  */
 
+#include <algorithm>
 #include <cstdio>
 #include <cstdlib>
 #include <cstring>
@@ -90,32 +91,14 @@ bool readFileBytes(const std::string& path, std::vector<uint8_t>& out)
   return ok;
 }
 
-struct CallbackSource
+size_t callbackReadAt(uint8_t* buffer, size_t numBytes, uint64_t offset, void* userData)
 {
-  const std::vector<uint8_t>* bytes = nullptr;
-  uint64_t offset = 0;
-};
-
-size_t callbackRead(uint8_t* buffer, size_t numBytes, void* userData)
-{
-  auto* source = static_cast<CallbackSource*>(userData);
-  uint64_t total = source->bytes->size();
-  if(source->offset >= total)
+  const auto& bytes = *static_cast<const std::vector<uint8_t>*>(userData);
+  if(offset >= bytes.size())
     return 0;
-  uint64_t available = total - source->offset;
-  size_t toCopy = numBytes < available ? numBytes : (size_t)available;
-  memcpy(buffer, source->bytes->data() + source->offset, toCopy);
-  source->offset += toCopy;
-  return toCopy;
-}
-
-bool callbackSeek(uint64_t offset, void* userData)
-{
-  auto* source = static_cast<CallbackSource*>(userData);
-  if(offset > source->bytes->size())
-    return false;
-  source->offset = offset;
-  return true;
+  size_t copied = std::min(numBytes, (size_t)(bytes.size() - offset));
+  memcpy(buffer, bytes.data() + offset, copied);
+  return copied;
 }
 
 int32_t sampleAt(const grk_image_comp& comp, uint64_t index)
@@ -184,7 +167,6 @@ bool decode(Mode mode, const std::string& path, std::vector<uint8_t>& bytes, Dec
   memset(&streamParams, 0, sizeof(streamParams));
   streamParams.is_read_stream = true;
 
-  CallbackSource source;
   switch(mode)
   {
     case Mode::File:
@@ -195,10 +177,8 @@ bool decode(Mode mode, const std::string& path, std::vector<uint8_t>& bytes, Dec
       streamParams.buf_len = bytes.size();
       break;
     case Mode::Callback:
-      source.bytes = &bytes;
-      streamParams.read_fn = callbackRead;
-      streamParams.seek_fn = callbackSeek;
-      streamParams.user_data = &source;
+      streamParams.read_at_fn = callbackReadAt;
+      streamParams.user_data = &bytes;
       streamParams.stream_len = bytes.size();
       break;
   }

@@ -101,17 +101,15 @@ private:
   CallbackStream& stream_;
 };
 
-size_t readBytes(uint8_t* buffer, size_t numBytes, void* userData)
+size_t readBytesAt(uint8_t* buffer, size_t numBytes, uint64_t offset, void* userData)
 {
   auto& stream = *static_cast<CallbackStream*>(userData);
   CallGuard guard(stream);
   stream.largestRead = std::max(stream.largestRead, numBytes);
-  if(stream.position >= stream.bytes.size())
+  if(offset >= stream.bytes.size())
     return 0;
-  size_t available = (size_t)(stream.bytes.size() - stream.position);
-  size_t copied = std::min(numBytes, available);
-  memcpy(buffer, stream.bytes.data() + stream.position, copied);
-  stream.position += copied;
+  size_t copied = std::min(numBytes, (size_t)(stream.bytes.size() - offset));
+  memcpy(buffer, stream.bytes.data() + offset, copied);
   stream.bytesRead += copied;
   return copied;
 }
@@ -218,8 +216,8 @@ grk_object* openDecoder(const std::string& label, CallbackStream& stream, size_t
 {
   grk_stream_params streamParams = {};
   streamParams.is_read_stream = true;
-  streamParams.read_fn = readBytes;
-  streamParams.seek_fn = seekTo;
+  streamParams.read_at_fn = readBytesAt;
+  streamParams.reads_cannot_overlap = true;
   streamParams.user_data = &stream;
   streamParams.stream_len = declaredLength;
   streamParams.from_network = fromNetwork;
@@ -334,7 +332,7 @@ bool callsStayedSerial(const std::string& label, const CallbackStream& stream)
 {
   if(!stream.callsOverlapped)
     return true;
-  fprintf(stderr, "%s: read and seek callbacks ran concurrently\n", label.c_str());
+  fprintf(stderr, "%s: read callbacks ran concurrently\n", label.c_str());
   return false;
 }
 
@@ -379,6 +377,21 @@ bool classicSwaths(const Layout& layout, const std::vector<uint8_t>& bytes)
   bool ok = decodeAndCheckSwaths(label, codec, layout);
   grk_object_unref(codec);
   return ok && callsStayedSerial(label, stream);
+}
+
+bool classicDecodeWithOverstatedLength(const Layout& layout, const std::vector<uint8_t>& bytes)
+{
+  std::string label = std::string("classic decode with an overstated stream_len, ") + layout.name;
+  setMercury("0");
+  CallbackStream stream;
+  stream.bytes = bytes;
+  grk_decompress_parameters params = {};
+  grk_object* codec = openDecoder(label, stream, bytes.size() + 4096, params);
+  if(!codec)
+    return false;
+  bool ok = decodeAndCheckImage(label, codec, layout);
+  grk_object_unref(codec);
+  return ok;
 }
 
 bool mercuryReadInPieces(const std::string& label, const CallbackStream& stream)
@@ -530,9 +543,9 @@ bool rejectsUnallocatableBuffer(void)
 {
   CallbackStream stream;
   grk_stream_params streamParams = {};
-  streamParams.read_fn = readBytes;
-  streamParams.seek_fn = seekTo;
+  streamParams.read_at_fn = readBytesAt;
   streamParams.user_data = &stream;
+  streamParams.stream_len = std::numeric_limits<size_t>::max();
   streamParams.double_buffer_len = std::numeric_limits<size_t>::max();
   grk_decompress_parameters params = {};
   auto codec = grk_decompress_init(&streamParams, &params);
@@ -558,6 +571,11 @@ int runClassic(void)
        !classicSwaths(layout, bytes))
       result = 1;
   }
+  // grok reads this whole codestream with one 4 KB buffered read
+  const Layout small = {"small single tile", 32, 0, false};
+  std::vector<uint8_t> bytes;
+  if(!compressThroughCallbacks(small, bytes) || !classicDecodeWithOverstatedLength(small, bytes))
+    result = 1;
   return result;
 }
 
