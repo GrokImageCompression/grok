@@ -20,7 +20,6 @@
 #include "CodeStreamLimits.h"
 #include "TileWindow.h"
 #include "Quantizer.h"
-#include "GrkMatrix.h"
 #include "Logger.h"
 #include "buffer.h"
 #include "GrkObjectWrapper.h"
@@ -90,8 +89,8 @@ namespace
     return parameters->cod_format != GRK_FMT_MJ2 && parameters->numlayers == 1 &&
            !parameters->allocation_by_quality &&
            (parameters->layer_rate[0] > 0.0 || !parameters->max_comp_size) &&
-           parameters->mct != 2 && !parameters->mct_data && !parameters->qfactor &&
-           !parameters->quant_step_shift && !(parameters->csty & (CP_CSTY_SOP | CP_CSTY_EPH)) &&
+           !parameters->qfactor && !parameters->quant_step_shift &&
+           !(parameters->csty & (CP_CSTY_SOP | CP_CSTY_EPH)) &&
            !parameters->progressive_rate_control && !(parameters->rsiz & GRK_PROFILE_PART2) &&
            parameters->tx0 == 0 && parameters->ty0 == 0;
   }

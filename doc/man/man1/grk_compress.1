@@ -555,27 +555,16 @@ The two values are respectively for X and Y axis offset.
 The tile anchor point can not be inside the image area.
 Default: no offset.
 .PP
-\f[CR]\-Y, \-MCT [0|1|2]\f[R]
+\f[CR]\-Y, \-MCT [0|1]\f[R]
 .PP
 Specify explicitly if a Multiple Component Transform has to be used.
 .IP \[bu] 2
 0: no MCT
 .IP \[bu] 2
 1: RGB\->YCC conversion
-.IP \[bu] 2
-2: custom MCT.
 .PP
-For custom MCT, \f[CR]\-m\f[R] option has to be used (see below).
 By default, \f[CR]RGB\f[R]\->\f[CR]YCC\f[R] conversion is used if there
 are three components or more, otherwise no conversion.
-.PP
-\f[CR]\-m, \-\-custom\-mct [file]\f[R]
-.PP
-Use custom array\-based MCT of 32 bit signed values, comma separated,
-line\-by\-line no specific separators between lines, no space allowed
-between values.
-If this option is used, it automatically sets \f[CR][\-Y|\-mct]\f[R]
-option equal to 2.
 .PP
 \f[CR]\-Q, \-\-capture\-res [capture resolution X,capture resolution Y]\f[R]
 .PP

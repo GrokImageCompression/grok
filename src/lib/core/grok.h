@@ -1799,9 +1799,6 @@ typedef struct _grk_cparameters
   bool enable_tile_part_generation; /* enable tile part generation */
   uint8_t new_tile_part_progression_divider; /* new tile part progression divider */
   uint8_t mct; /* MCT */
-  /** Naive implementation of MCT restricted to a single reversible array based
- compressing without offset concerning all the components. */
-  void* mct_data; /* MCT data */
   /**
    * Maximum size (in bytes) for the whole code stream.
    * If equal to zero, code stream size limitation is not considered
@@ -1815,7 +1812,7 @@ typedef struct _grk_cparameters
    * */
   uint64_t max_comp_size; /* max component size */
   /** RSIZ value
- To be used to combine GRK_PROFILE_*, GRK_EXTENSION_* and (sub)levels values. */
+ To be used to combine GRK_PROFILE_* and (sub)levels values. */
   uint16_t rsiz; /* RSIZ */
   uint16_t framerate; /* frame rate */
 
@@ -2120,26 +2117,6 @@ GRK_API uint64_t GRK_CALLCONV grk_transcode(grk_stream_params* src_stream,
 GRK_API void GRK_CALLCONV grk_dump_codec(grk_object* codec, uint32_t info_flag,
                                          FILE* output_stream);
 
-/**
- * @brief Installs a custom Multi-Component Transform (MCT) matrix.
- *
- * Overrides the default RGB→YCbCr colour transform with a user-supplied
- * floating-point matrix.  The matrix must be square (@p nb_comp × @p nb_comp)
- * stored in row-major order.  A matching DC shift vector (one value per
- * component) is applied after the transform.
- *
- * Only meaningful for compression; ignored for decompression.
- * Must be called before grk_compress_init().
- *
- * @param parameters       compression parameters to update (see @ref grk_cparameters)
- * @param encoding_matrix  row-major nb_comp×nb_comp transform matrix
- * @param dc_shift         per-component DC shift values (array of @p nb_comp int32_t)
- * @param nb_comp          number of image components (matrix dimension)
- * @return true if the matrix was stored successfully, false on invalid input
- */
-GRK_API bool GRK_CALLCONV grk_set_MCT(grk_cparameters* parameters, const float* encoding_matrix,
-                                      const int32_t* dc_shift, uint32_t nb_comp);
-
 /* Decoder state flags */
 #define GRK_IMG_INFO 1 /* Basic image information provided to the user */
 #define GRK_MH_INFO 2 /* Codestream information based only on the main header */
@@ -2165,10 +2142,7 @@ GRK_API bool GRK_CALLCONV grk_set_MCT(grk_cparameters* parameters, const float* 
  *
  * These values help choose the RSIZ value for the JPEG 2000 code stream.
  * The RSIZ value forces various compressing options, as detailed in Table A.10.
- * If GRK_PROFILE_PART2 is chosen, it must be combined with one or more extensions
- * described below.
- *
- *   Example: rsiz = GRK_PROFILE_PART2 | GRK_EXTENSION_MCT;
+ * GRK_PROFILE_PART2 is not supported for compression.
  *
  * For broadcast profiles, the GRK_PROFILE_X value has to be combined with the target
  * level (3-0 LSB, value between 0 and 11):
@@ -2207,11 +2181,6 @@ GRK_API bool GRK_CALLCONV grk_set_MCT(grk_cparameters* parameters, const float* 
 #define GRK_PROFILE_PART2 0x8000 /** At least 1 extension defined in 15444-2 (Part-2) */
 #define GRK_PROFILE_PART2_EXTENSIONS_MASK 0x3FFF /*  Mask for Part-2 extension bits */
 
-/**
- * JPEG 2000 Part-2 extensions
- * */
-#define GRK_EXTENSION_NONE 0x0000 /** No Part-2 extension */
-#define GRK_EXTENSION_MCT 0x0100 /** Custom MCT support */
 #define GRK_IS_PART2(v) ((v) & GRK_PROFILE_PART2)
 
 #define GRK_IS_CINEMA(v) (((v) >= GRK_PROFILE_CINEMA_2K) && ((v) <= GRK_PROFILE_CINEMA_S4K))

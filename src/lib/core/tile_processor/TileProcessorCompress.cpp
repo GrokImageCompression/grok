@@ -158,7 +158,7 @@ bool TileProcessorCompress::preCompressTile([[maybe_unused]] size_t thread_id)
     bool isRctChroma = needsMctDecompress(compno) && tcp_->mct_ == 1 && compno > 0;
     bool use16BitDwt = waveletFitsInt16(compno, isRctChroma);
     bool isMctComponent = tcp_->mct_ == 1 && compno < 3;
-    bool use16BitWindow = use16BitDwt && imageComp->data_type == GRK_INT_16 && tcp_->mct_ != 2 &&
+    bool use16BitWindow = use16BitDwt && imageComp->data_type == GRK_INT_16 &&
                           (!isMctComponent || use16BitMctWindows);
     bool irreversible = tcp_->tccps_[compno].qmfbid_ == 0;
     if(irreversible)
@@ -348,7 +348,7 @@ void TileProcessorCompress::scheduleCompressT1()
   else
   {
     mct_numcomps = headerImage_->numcomps;
-    mct_norms = (const double*)(tcp->mct_norms_);
+    mct_norms = nullptr;
   }
 
   scheduler_ = new CompressScheduler(tile_, needsRateControl(), tcp, mct_norms, mct_numcomps,
@@ -376,7 +376,6 @@ void TileProcessorCompress::setFirstPocTilePart(bool res)
 void TileProcessorCompress::buildCompressDAG(void)
 {
   compressFlow_ = std::make_unique<tf::Taskflow>();
-  dagSuccess_ = true;
 
   // 1. DC level shift as a single task, then MCT in its own FlowComponent
   // dcShift is fast and runs as a single task
@@ -388,11 +387,6 @@ void TileProcessorCompress::buildCompressDAG(void)
   mctFlow_ = std::make_unique<FlowComponent>();
   if(tcp_->mct_)
   {
-    if(tcp_->mct_ == 2)
-    {
-      dagSuccess_ = false;
-      return;
-    }
     if(tcp_->tccps_->qmfbid_ == 0)
       mct_->compress_irrev(mctFlow_.get(), true);
     else
@@ -499,7 +493,7 @@ void TileProcessorCompress::buildCompressDAG(void)
     else
     {
       mct_numcomps = headerImage_->numcomps;
-      mct_norms = (const double*)(tcp->mct_norms_);
+      mct_norms = nullptr;
     }
     scheduler_ = new CompressScheduler(tile_, needsRateControl(), tcp, mct_norms, mct_numcomps,
                                        cp_->codingParams_.enc_.progressiveRateControl_);
@@ -570,11 +564,6 @@ void TileProcessorCompress::releaseCompressDAG(void)
   scheduler_->releaseCoders();
 }
 
-bool TileProcessorCompress::compressDAGSuccess(void) const
-{
-  return dagSuccess_;
-}
-
 bool TileProcessorCompress::doCompress(void)
 {
   uint32_t state = grk_plugin_get_debug_state();
@@ -596,26 +585,7 @@ bool TileProcessorCompress::doCompress(void)
       dcLevelShiftCompress();
       if(tcp_->mct_)
       {
-        if(tcp_->mct_ == 2)
-        {
-          /*
-          if(!tcp_->mct_coding_matrix_)
-            return true;
-          auto data = new uint8_t*[tile->numcomps_];
-          for(uint32_t i = 0; i < tile->numcomps_; ++i)
-          {
-            auto tile_comp = tile->comps + i;
-            data[i] = (uint8_t*)tile_comp->getWindow()->getResWindowBufferHighestSimple().buf_;
-          }
-          uint64_t samples = tile->comps->getWindow()->stridedArea();
-          bool rc = Mct::compress_custom((uint8_t*)tcp_->mct_coding_matrix_, samples, data,
-                                         tile->numcomps_, headerImage->comps->sgnd);
-          delete[] data;
-          return rc;
-          */
-          return false;
-        }
-        else if(tcp_->tccps_->qmfbid_ == 0)
+        if(tcp_->tccps_->qmfbid_ == 0)
         {
           // MCT always handles DC shift (wavelet doesn't fuse it for MCT components)
           mct_->compress_irrev(nullptr, true);

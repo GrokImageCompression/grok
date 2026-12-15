@@ -50,23 +50,6 @@ static inline uint32_t floordivpow2(uint32_t a, uint8_t b)
 }
 
 /**
- Multiply two fixed-point numbers.
- @param  a N-bit precision fixed point number
- @param  b 13-bit precision fixed point number
- @return a * b in N-bit precision fixed point
- */
-static inline int32_t fix_mul(int32_t a, int32_t b)
-{
-  int64_t temp = (int64_t)a * (int64_t)b;
-  temp += 4096; // round by adding "0.5" in 13-bit fixed point
-  assert((temp >> 13) <= (int64_t)0x7FFFFFFF);
-  assert((temp >> 13) >= (-(int64_t)0x7FFFFFFF - (int64_t)1));
-
-  // return to N-bit precision
-  return (int32_t)(temp >> 13);
-}
-
-/**
  Get logarithm of an integer and round downwards
  @param  a 32 bit integer
  @return log2(a)

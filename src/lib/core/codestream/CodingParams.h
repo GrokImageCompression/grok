@@ -351,12 +351,8 @@ struct TileCodingParams
   uint8_t signalledNumTileParts_ = 0;
   // packets
   PacketCache* packets_ = nullptr;
-  /** compressing norms */
-  double* mct_norms_ = nullptr;
   /** the mct decoding matrix */
   float* mctDecodingMatrix_ = nullptr;
-  /** the mct coding matrix */
-  float* mctCodingMatrix_ = nullptr;
   /** mct records */
   grk_mct_data* mctRecords_ = nullptr;
   /** the number of mct records. */

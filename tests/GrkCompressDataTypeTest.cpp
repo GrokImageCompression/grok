@@ -272,10 +272,6 @@ bool recommendedDataTypesMatch()
   parameters.rsiz = GRK_PROFILE_IMF_2K_R;
   expect("reversible IMF", 12, false, GRK_INT_16);
 
-  parameters.rsiz = GRK_PROFILE_NONE;
-  parameters.mct = 2;
-  expect("custom MCT", 8, false, GRK_INT_32);
-
   if(grk_compress_get_recommended_data_type(nullptr, 8, false) != GRK_INT_32)
   {
     std::fprintf(stderr, "null parameters: expected GRK_INT_32\n");

@@ -50,7 +50,6 @@
 #include "ChronoTimer.h"
 #include "testing.h"
 #include "MappedFile.h"
-#include "GrkMatrix.h"
 #include "Quantizer.h"
 #include "SparseBuffer.h"
 #include "ResSimple.h"
@@ -794,35 +793,6 @@ void grk_dump_codec(grk_object* codecWrapper, uint32_t info_flag, FILE* output_s
   }
 }
 
-bool grk_set_MCT(grk_cparameters* parameters, const float* pEncodingMatrix,
-                 const int32_t* p_dc_shift, uint32_t pNbComp)
-{
-  uint32_t l_matrix_size = pNbComp * pNbComp * (uint32_t)sizeof(float);
-  uint32_t l_dc_shift_size = pNbComp * (uint32_t)sizeof(int32_t);
-  uint32_t l_mct_total_size = l_matrix_size + l_dc_shift_size;
-
-  /* add MCT capability */
-  if(GRK_IS_PART2(parameters->rsiz))
-  {
-    parameters->rsiz |= GRK_EXTENSION_MCT;
-  }
-  else
-  {
-    parameters->rsiz = ((GRK_PROFILE_PART2) | (GRK_EXTENSION_MCT));
-  }
-  parameters->irreversible = true;
-
-  /* use array based MCT */
-  parameters->mct = 2;
-  parameters->mct_data = grk_malloc(l_mct_total_size);
-  if(!parameters->mct_data)
-  {
-    return false;
-  }
-  memcpy(parameters->mct_data, pEncodingMatrix, l_matrix_size);
-  memcpy(((uint8_t*)parameters->mct_data) + l_matrix_size, p_dc_shift, l_dc_shift_size);
-  return true;
-}
 grk_image* grk_decompress_get_tile_image(grk_object* codecWrapper, uint16_t tile_index, bool wait)
 {
   if(codecWrapper)

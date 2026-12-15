@@ -23,7 +23,6 @@
 #include "CodeStreamLimits.h"
 #include "TileWindow.h"
 #include "Quantizer.h"
-#include "GrkMatrix.h"
 #include "Logger.h"
 #include "buffer.h"
 #include "GrkObjectWrapper.h"
@@ -306,11 +305,6 @@ uint64_t CodeStreamCompress::compressTilesWithImageWideRate(uint32_t numTiles)
       tileProcessor->buildCompressDAG();
       tileProcessor->runCompressionTasks();
       tileProcessor->releaseCompressDAG();
-      if(!tileProcessor->compressDAGSuccess())
-      {
-        tilesCoded = false;
-        return;
-      }
       tileProcessor->deallocBuffers();
       tileProcessor->compactBlockStorage();
     });

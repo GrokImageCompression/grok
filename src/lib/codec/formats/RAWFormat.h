@@ -310,7 +310,7 @@ inline grk_image* RAWFormat::createImage(grk_cparameters* parameters, grk_data_t
     color_space = GRK_CLRSPC_GRAY;
   else if((numcomps_ >= 3) && (parameters->mct == 0))
     color_space = GRK_CLRSPC_SYCC;
-  else if((numcomps_ >= 3) && (parameters->mct != 2))
+  else if(numcomps_ >= 3)
     color_space = GRK_CLRSPC_SRGB;
 
   auto cmptparm = std::make_unique<grk_image_comp[]>(numcomps_);

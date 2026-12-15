@@ -23,7 +23,6 @@
 #include "CodeStreamLimits.h"
 #include "TileWindow.h"
 #include "Quantizer.h"
-#include "GrkMatrix.h"
 #include "Logger.h"
 #include "buffer.h"
 #include "GrkObjectWrapper.h"
@@ -74,8 +73,8 @@ static bool compressionUses32BitPreprocessing(const grk_cparameters* parameters)
 grk_data_type grk_compress_get_recommended_data_type(const grk_cparameters* parameters,
                                                      uint8_t precision, bool is_mct_component)
 {
-  if(!parameters || precision == 0 || parameters->numresolution <= 1 || parameters->mct == 2 ||
-     parameters->mct_data || compressionUses32BitPreprocessing(parameters))
+  if(!parameters || precision == 0 || parameters->numresolution <= 1 ||
+     compressionUses32BitPreprocessing(parameters))
     return GRK_INT_32;
   if(parameters->irreversible || grk::Profile::usesIrreversibleWavelet(parameters->rsiz))
     return grk::forward97FitsInt16(precision) || (parameters->tile_size_on && precision <= 15)
@@ -91,31 +90,6 @@ grk_data_type grk_compress_get_recommended_data_type(const grk_cparameters* para
 
 namespace grk
 {
-
-namespace
-{
-
-  void write_float_to_int16(const void* p_src_data, void* p_dest_data, uint64_t nb_elem)
-  {
-    write<float, int16_t>(p_src_data, p_dest_data, nb_elem);
-  }
-  void write_float_to_int32(const void* p_src_data, void* p_dest_data, uint64_t nb_elem)
-  {
-    write<float, int32_t>(p_src_data, p_dest_data, nb_elem);
-  }
-  void write_float_to_float(const void* p_src_data, void* p_dest_data, uint64_t nb_elem)
-  {
-    write<float, float>(p_src_data, p_dest_data, nb_elem);
-  }
-  void write_float_to_float64(const void* p_src_data, void* p_dest_data, uint64_t nb_elem)
-  {
-    write<float, double>(p_src_data, p_dest_data, nb_elem);
-  }
-
-} // namespace
-
-static const mct_function mct_write_functions_from_float[] = {
-    write_float_to_int16, write_float_to_int32, write_float_to_float, write_float_to_float64};
 
 struct prog_order
 {
@@ -142,7 +116,6 @@ char* CodeStreamCompress::convertProgressionOrder(GRK_PROG_ORDER prg_order)
 }
 bool CodeStreamCompress::mct_validation(void)
 {
-  bool valid = true;
   uint32_t numTiles = cp_.t_grid_height_ * cp_.t_grid_width_;
   for(uint16_t i = 0; i < numTiles; ++i)
   {
@@ -154,24 +127,7 @@ bool CodeStreamCompress::mct_validation(void)
       return false;
     }
   }
-  if((cp_.rsiz_ & 0x8200) == 0x8200)
-  {
-    for(uint16_t i = 0; i < numTiles; ++i)
-    {
-      auto tcp = cp_.tcps_.get(i);
-      if(tcp->mct_ == 2)
-      {
-        valid &= (tcp->mctCodingMatrix_ != nullptr);
-        for(uint16_t j = 0; j < headerImage_->numcomps; ++j)
-        {
-          auto tccp = tcp->tccps_ + j;
-          valid &= !(tccp->qmfbid_ & 1);
-        }
-      }
-    }
-  }
-
-  return valid;
+  return true;
 }
 
 bool CodeStreamCompress::start(void)
@@ -532,6 +488,12 @@ bool CodeStreamCompress::init(grk_cparameters* parameters, GrkImage* image)
         (float)(((uint32_t)parameters->max_cs_size) * 8 * image->comps[0].dx * image->comps[0].dy);
   }
 
+  if(parameters->mct > 1)
+  {
+    grklog.error("MCT mode %u is not supported. Must be equal to 0 or 1", parameters->mct);
+    return false;
+  }
+
   /* if no rate entered, lossless by default */
   if(parameters->numlayers == 0)
   {
@@ -619,16 +581,8 @@ bool CodeStreamCompress::init(grk_cparameters* parameters, GrkImage* image)
   }
   else if(GRK_IS_PART2(parameters->rsiz))
   {
-    if(parameters->rsiz == ((GRK_PROFILE_PART2) | (GRK_EXTENSION_NONE)))
-    {
-      grklog.error("JPEG 2000 Part-2 profile defined but no Part-2 extension enabled");
-      return false;
-    }
-    if(parameters->rsiz != ((GRK_PROFILE_PART2) | (GRK_EXTENSION_MCT)))
-    {
-      grklog.error("Unsupported Part-2 extension enabled");
-      return false;
-    }
+    grklog.error("JPEG 2000 Part-2 profile not supported");
+    return false;
   }
 
   if(parameters->numpocs)
@@ -869,100 +823,34 @@ bool CodeStreamCompress::init(grk_cparameters* parameters, GrkImage* image)
       tcp->numpocs_ = 0;
       tcp->hasPoc_ = false;
     }
-    if(parameters->mct_data)
+    if(tcp->mct_ == 1)
     {
-      uint64_t lMctSize = (uint64_t)image->numcomps * image->numcomps * sizeof(float);
-      auto lTmpBuf = (float*)grk_malloc(lMctSize);
-      const auto dc_shift = (const int32_t*)((const uint8_t*)parameters->mct_data + lMctSize);
-      if(!lTmpBuf)
+      if(image->color_space == GRK_CLRSPC_EYCC || image->color_space == GRK_CLRSPC_SYCC)
       {
-        grklog.error("Not enough memory to allocate temp buffer");
-        return false;
+        grklog.warn("Disabling MCT for sYCC/eYCC colour space");
+        tcp->mct_ = 0;
       }
-      tcp->mct_ = 2;
-      tcp->mctCodingMatrix_ = (float*)grk_malloc(lMctSize);
-      if(!tcp->mctCodingMatrix_)
+      else if(image->numcomps >= 3)
       {
-        grk_free(lTmpBuf);
-        lTmpBuf = nullptr;
-        grklog.error("Not enough memory to allocate compressor MCT coding matrix ");
-        return false;
-      }
-      memcpy(tcp->mctCodingMatrix_, parameters->mct_data, lMctSize);
-      memcpy(lTmpBuf, parameters->mct_data, lMctSize);
-
-      tcp->mctDecodingMatrix_ = (float*)grk_malloc(lMctSize);
-      if(!tcp->mctDecodingMatrix_)
-      {
-        grk_free(lTmpBuf);
-        lTmpBuf = nullptr;
-        grklog.error("Not enough memory to allocate compressor MCT decoding matrix ");
-        return false;
-      }
-      if(GrkMatrix().matrix_inversion_f(lTmpBuf, (tcp->mctDecodingMatrix_), image->numcomps) ==
-         false)
-      {
-        grk_free(lTmpBuf);
-        lTmpBuf = nullptr;
-        grklog.error("Failed to inverse compressor MCT decoding matrix ");
-        return false;
-      }
-
-      tcp->mct_norms_ = (double*)grk_malloc(image->numcomps * sizeof(double));
-      if(!tcp->mct_norms_)
-      {
-        grk_free(lTmpBuf);
-        lTmpBuf = nullptr;
-        grklog.error("Not enough memory to allocate compressor MCT norms ");
-        return false;
-      }
-      Mct::calculate_norms(tcp->mct_norms_, image->numcomps, tcp->mctDecodingMatrix_);
-      grk_free(lTmpBuf);
-
-      for(uint16_t i = 0; i < image->numcomps; i++)
-      {
-        auto tccp = &tcp->tccps_[i];
-        tccp->dcLevelShift_ = dc_shift[i];
-      }
-
-      if(init_mct_encoding(tcp, image) == false)
-      {
-        grklog.error("Failed to set up j2k mct compressing");
-        return false;
-      }
-    }
-    else
-    {
-      if(tcp->mct_ == 1)
-      {
-        if(image->color_space == GRK_CLRSPC_EYCC || image->color_space == GRK_CLRSPC_SYCC)
+        if((image->comps[0].dx != image->comps[1].dx) ||
+           (image->comps[0].dx != image->comps[2].dx) ||
+           (image->comps[0].dy != image->comps[1].dy) || (image->comps[0].dy != image->comps[2].dy))
         {
-          grklog.warn("Disabling MCT for sYCC/eYCC colour space");
+          grklog.warn("Cannot perform MCT on components with different dimensions. "
+                      "Disabling MCT.");
           tcp->mct_ = 0;
         }
-        else if(image->numcomps >= 3)
-        {
-          if((image->comps[0].dx != image->comps[1].dx) ||
-             (image->comps[0].dx != image->comps[2].dx) ||
-             (image->comps[0].dy != image->comps[1].dy) ||
-             (image->comps[0].dy != image->comps[2].dy))
-          {
-            grklog.warn("Cannot perform MCT on components with different dimensions. "
-                        "Disabling MCT.");
-            tcp->mct_ = 0;
-          }
-        }
       }
-      // the plugin copied the parameters before mct could be cleared here
-      if(pluginParameters_)
-        pluginParameters_->mct = tcp->mct_;
-      for(uint16_t i = 0; i < image->numcomps; i++)
-      {
-        auto tccp = tcp->tccps_ + i;
-        auto comp = image->comps + i;
-        if(!comp->sgnd)
-          tccp->dcLevelShift_ = 1 << (comp->prec - 1);
-      }
+    }
+    // the plugin copied the parameters before mct could be cleared here
+    if(pluginParameters_)
+      pluginParameters_->mct = tcp->mct_;
+    for(uint16_t i = 0; i < image->numcomps; i++)
+    {
+      auto tccp = tcp->tccps_ + i;
+      auto comp = image->comps + i;
+      if(!comp->sgnd)
+        tccp->dcLevelShift_ = 1 << (comp->prec - 1);
     }
 
     for(uint16_t i = 0; i < image->numcomps; i++)
@@ -1039,8 +927,6 @@ bool CodeStreamCompress::init(grk_cparameters* parameters, GrkImage* image)
     if(!GrkImage::allocData(headerImage_->comps + c))
       return false;
   }
-  grk_free(parameters->mct_data);
-  parameters->mct_data = nullptr;
 
   // num_threads == 1 requests a single-threaded codec: give it its own inline
   // (0-worker) executor so concurrent compresses run on their own thread
@@ -1174,7 +1060,7 @@ uint64_t CodeStreamCompress::compress(grk_plugin_tile* tile)
         {
           tileProcessor->buildCompressDAG();
           tileProcessor->runCompressionTasks();
-          if(!tileProcessor->compressDAGSuccess() || !tileProcessor->allocateTileRate())
+          if(!tileProcessor->allocateTileRate())
             success = false;
         }
       }
@@ -1255,35 +1141,6 @@ bool CodeStreamCompress::write_eoc()
 
   return stream_->flush();
 }
-bool CodeStreamCompress::write_mct_record(grk_mct_data* p_mct_record, IStream* stream)
-{
-  uint32_t mct_size;
-  uint32_t tmp;
-
-  mct_size = 10 + p_mct_record->data_size_;
-
-  /* MCT */
-  if(!stream->write(MCT))
-    return false;
-  /* Lmct */
-  if(!stream->write((uint16_t)(mct_size - 2)))
-    return false;
-  /* Zmct */
-  if(!stream->write((uint16_t)0))
-    return false;
-  /* only one marker atm */
-  tmp = (p_mct_record->index_ & 0xff) | (uint32_t)(p_mct_record->array_type_ << 8) |
-        (uint32_t)(p_mct_record->element_type_ << 10);
-
-  if(!stream->write((uint16_t)tmp))
-    return false;
-
-  /* Ymct */
-  if(!stream->write((uint16_t)0))
-    return false;
-
-  return stream->writeBytes(p_mct_record->data_, p_mct_record->data_size_);
-}
 bool CodeStreamCompress::init_header_writing(void)
 {
   procedureList_.push_back([this] { return getNumTileParts(&totalTileParts_, getHeaderImage()); });
@@ -1304,12 +1161,6 @@ bool CodeStreamCompress::init_header_writing(void)
 
   procedureList_.push_back(std::bind(&CodeStreamCompress::write_regions, this));
   procedureList_.push_back(std::bind(&CodeStreamCompress::write_com, this));
-  // begin custom procedures
-  if((cp_.rsiz_ & (GRK_PROFILE_PART2 | GRK_EXTENSION_MCT)) ==
-     (GRK_PROFILE_PART2 | GRK_EXTENSION_MCT))
-    procedureList_.push_back(std::bind(&CodeStreamCompress::write_mct_data_group, this));
-  // end custom procedures
-
   procedureList_.push_back(std::bind(&CodeStreamCompress::updateRates, this));
 
   return true;
@@ -1792,31 +1643,6 @@ bool CodeStreamCompress::writePoc(uint16_t tileIndex)
   return true;
 }
 
-bool CodeStreamCompress::write_mct_data_group()
-{
-  if(!write_cbd())
-    return false;
-
-  auto tcp = cp_.tcps_.get(0);
-  auto mct_record = tcp->mctRecords_;
-
-  for(uint32_t i = 0; i < tcp->numMctRecords_; ++i)
-  {
-    if(!write_mct_record(mct_record, stream_))
-      return false;
-    ++mct_record;
-  }
-
-  auto mcc_record = tcp->mccRecords_;
-  for(uint32_t i = 0; i < tcp->numMccRecords_; ++i)
-  {
-    if(!write_mcc_record(mcc_record, stream_))
-      return false;
-    ++mcc_record;
-  }
-
-  return write_mco();
-}
 bool CodeStreamCompress::write_all_coc()
 {
   for(uint16_t compno = 1; compno < getHeaderImage()->numcomps; ++compno)
@@ -1858,162 +1684,6 @@ bool CodeStreamCompress::write_regions()
 
   return true;
 }
-bool CodeStreamCompress::write_mcc_record(grk_simple_mcc_decorrelation_data* p_mcc_record,
-                                          IStream* stream)
-{
-  uint32_t mcc_size;
-  uint32_t nb_bytes_for_comp;
-  uint32_t mask;
-  uint32_t tmcc;
-
-  assert(stream != nullptr);
-
-  if(p_mcc_record->nb_comps_ > 255)
-  {
-    nb_bytes_for_comp = 2;
-    mask = 0x8000;
-  }
-  else
-  {
-    nb_bytes_for_comp = 1;
-    mask = 0;
-  }
-
-  mcc_size = p_mcc_record->nb_comps_ * 2 * nb_bytes_for_comp + 19;
-
-  /* MCC */
-  if(!stream->write(MCC))
-    return false;
-  /* Lmcc */
-  if(!stream->write((uint16_t)(mcc_size - 2)))
-    return false;
-  /* first marker */
-  /* Zmcc */
-  if(!stream->write((uint16_t)0))
-    return false;
-  /* Imcc -> no need for other values, take the first */
-  if(!stream->write8u((uint8_t)p_mcc_record->index_))
-    return false;
-  /* only one marker atm */
-  /* Ymcc */
-  if(!stream->write((uint16_t)0))
-    return false;
-  /* Qmcc -> number of collections -> 1 */
-  if(!stream->write((uint16_t)1))
-    return false;
-  /* Xmcci type of component transformation -> array based decorrelation */
-  if(!stream->write8u((uint8_t)0x1))
-    return false;
-  /* Nmcci number of input components involved and size for each component offset = 8 bits */
-  if(!stream->write((uint16_t)(p_mcc_record->nb_comps_ | mask)))
-    return false;
-
-  for(uint16_t i = 0; i < p_mcc_record->nb_comps_; ++i)
-  {
-    /* Cmccij Component offset*/
-    if(nb_bytes_for_comp == 2)
-    {
-      if(!stream->write(i))
-        return false;
-    }
-    else
-    {
-      if(!stream->write8u((uint8_t)i))
-        return false;
-    }
-  }
-
-  /* Mmcci number of output components involved and size for each component offset = 8 bits */
-  if(!stream->write((uint16_t)(p_mcc_record->nb_comps_ | mask)))
-    return false;
-
-  for(uint16_t i = 0; i < p_mcc_record->nb_comps_; ++i)
-  {
-    /* Wmccij Component offset*/
-    if(nb_bytes_for_comp == 2)
-    {
-      if(!stream->write(i))
-        return false;
-    }
-    else
-    {
-      if(!stream->write8u((uint8_t)i))
-        return false;
-    }
-  }
-
-  tmcc = (p_mcc_record->is_irreversible_ ? 0U : 1U) << 16;
-
-  if(p_mcc_record->decorrelation_array_)
-    tmcc |= p_mcc_record->decorrelation_array_->index_;
-
-  if(p_mcc_record->offset_array_)
-    tmcc |= ((p_mcc_record->offset_array_->index_) << 8);
-
-  /* Tmcci : use MCT defined as number 1 and irreversible array based. */
-  return stream->write24u(tmcc);
-}
-bool CodeStreamCompress::write_mco()
-{
-  uint32_t mco_size;
-  uint32_t i;
-  auto tcp = cp_.tcps_.get(0);
-  mco_size = 5 + tcp->numMccRecords_;
-
-  /* MCO */
-  if(!stream_->write(MCO))
-    return false;
-
-  /* Lmco */
-  if(!stream_->write((uint16_t)(mco_size - 2)))
-    return false;
-
-  /* Nmco : only one transform stage*/
-  if(!stream_->write8u((uint8_t)tcp->numMccRecords_))
-    return false;
-
-  auto mcc_record = tcp->mccRecords_;
-  for(i = 0; i < tcp->numMccRecords_; ++i)
-  {
-    /* Imco -> use the mcc indicated by 1*/
-    if(!stream_->write8u((uint8_t)mcc_record->index_))
-      return false;
-    ++mcc_record;
-  }
-  return true;
-}
-
-bool CodeStreamCompress::write_cbd()
-{
-  uint32_t i;
-  auto image = getHeaderImage();
-  uint16_t cbd_size = (uint16_t)(6U + getHeaderImage()->numcomps);
-
-  /* CBD */
-  if(!stream_->write(CBD))
-    return false;
-
-  /* L_CBD */
-  if(!stream_->write((uint16_t)(cbd_size - 2U)))
-    return false;
-
-  /* Ncbd */
-  if(!stream_->write(image->numcomps))
-    return false;
-
-  for(i = 0; i < image->numcomps; ++i)
-  {
-    auto comp = image->comps + i;
-    /* Component bit depth */
-    uint8_t bpc = (uint8_t)(comp->prec - 1);
-    if(comp->sgnd)
-      bpc = (uint8_t)(bpc + (1 << 7));
-    if(!stream_->write8u(bpc))
-      return false;
-  }
-  return true;
-}
-
 bool CodeStreamCompress::write_tlm_begin()
 {
   if(!cp_.tlmMarkers_)
@@ -2250,155 +1920,6 @@ bool CodeStreamCompress::validateProgressionOrders(const grk_progression* progre
   delete[] packet_array;
 
   return !loss;
-}
-bool CodeStreamCompress::init_mct_encoding(TileCodingParams* tcp, GrkImage* image)
-{
-  uint32_t i;
-  uint32_t indix = 1;
-  grk_mct_data *mct_deco_data = nullptr, *mct_offset_data = nullptr;
-  grk_simple_mcc_decorrelation_data* mcc_data;
-  uint32_t mct_size, nb_elem;
-  float *data, *current_data;
-  const TileComponentCodingParams* tccp;
-
-  assert(tcp != nullptr);
-
-  if(tcp->mct_ != 2)
-    return true;
-
-  if(tcp->mctDecodingMatrix_)
-  {
-    if(tcp->numMctRecords_ == tcp->numMaxMctRecords_)
-    {
-      tcp->numMaxMctRecords_ += default_number_mct_records;
-
-      auto new_mct_records = (grk_mct_data*)grk_realloc(tcp->mctRecords_, tcp->numMaxMctRecords_ *
-                                                                              sizeof(grk_mct_data));
-      if(!new_mct_records)
-      {
-        grk_free(tcp->mctRecords_);
-        tcp->mctRecords_ = nullptr;
-        tcp->numMaxMctRecords_ = 0;
-        tcp->numMctRecords_ = 0;
-        /* grklog.error( "Not enough memory to set up mct compressing"); */
-        return false;
-      }
-      tcp->mctRecords_ = new_mct_records;
-      mct_deco_data = tcp->mctRecords_ + tcp->numMctRecords_;
-
-      memset(mct_deco_data, 0,
-             (tcp->numMaxMctRecords_ - tcp->numMctRecords_) * sizeof(grk_mct_data));
-    }
-    mct_deco_data = tcp->mctRecords_ + tcp->numMctRecords_;
-    grk_free(mct_deco_data->data_);
-    mct_deco_data->data_ = nullptr;
-
-    mct_deco_data->index_ = indix++;
-    mct_deco_data->array_type_ = MCT_TYPE_DECORRELATION;
-    mct_deco_data->element_type_ = MCT_TYPE_FLOAT;
-    nb_elem = (uint32_t)image->numcomps * image->numcomps;
-    mct_size = nb_elem * MCT_ELEMENT_SIZE[mct_deco_data->element_type_];
-    mct_deco_data->data_ = (uint8_t*)grk_malloc(mct_size);
-
-    if(!mct_deco_data->data_)
-      return false;
-
-    mct_write_functions_from_float[mct_deco_data->element_type_](tcp->mctDecodingMatrix_,
-                                                                 mct_deco_data->data_, nb_elem);
-
-    mct_deco_data->data_size_ = mct_size;
-    ++tcp->numMctRecords_;
-  }
-
-  if(tcp->numMctRecords_ == tcp->numMaxMctRecords_)
-  {
-    grk_mct_data* new_mct_records;
-    tcp->numMaxMctRecords_ += default_number_mct_records;
-    new_mct_records =
-        (grk_mct_data*)grk_realloc(tcp->mctRecords_, tcp->numMaxMctRecords_ * sizeof(grk_mct_data));
-    if(!new_mct_records)
-    {
-      grk_free(tcp->mctRecords_);
-      tcp->mctRecords_ = nullptr;
-      tcp->numMaxMctRecords_ = 0;
-      tcp->numMctRecords_ = 0;
-      /* grklog.error( "Not enough memory to set up mct compressing"); */
-      return false;
-    }
-    tcp->mctRecords_ = new_mct_records;
-    mct_offset_data = tcp->mctRecords_ + tcp->numMctRecords_;
-
-    memset(mct_offset_data, 0,
-           (tcp->numMaxMctRecords_ - tcp->numMctRecords_) * sizeof(grk_mct_data));
-    if(mct_deco_data)
-      mct_deco_data = mct_offset_data - 1;
-  }
-  mct_offset_data = tcp->mctRecords_ + tcp->numMctRecords_;
-  if(mct_offset_data->data_)
-  {
-    grk_free(mct_offset_data->data_);
-    mct_offset_data->data_ = nullptr;
-  }
-  mct_offset_data->index_ = indix++;
-  mct_offset_data->array_type_ = MCT_TYPE_OFFSET;
-  mct_offset_data->element_type_ = MCT_TYPE_FLOAT;
-  nb_elem = image->numcomps;
-  mct_size = nb_elem * MCT_ELEMENT_SIZE[mct_offset_data->element_type_];
-  mct_offset_data->data_ = (uint8_t*)grk_malloc(mct_size);
-  if(!mct_offset_data->data_)
-    return false;
-
-  data = (float*)grk_malloc(nb_elem * sizeof(float));
-  if(!data)
-  {
-    grk_free(mct_offset_data->data_);
-    mct_offset_data->data_ = nullptr;
-    return false;
-  }
-  tccp = tcp->tccps_;
-  current_data = data;
-
-  for(i = 0; i < nb_elem; ++i)
-  {
-    *(current_data++) = (float)(tccp->dcLevelShift_);
-    ++tccp;
-  }
-  mct_write_functions_from_float[mct_offset_data->element_type_](data, mct_offset_data->data_,
-                                                                 nb_elem);
-  grk_free(data);
-  mct_offset_data->data_size_ = mct_size;
-  ++tcp->numMctRecords_;
-
-  if(tcp->numMccRecords_ == tcp->numMaxMccRecords_)
-  {
-    grk_simple_mcc_decorrelation_data* new_mcc_records;
-    tcp->numMaxMccRecords_ += default_number_mct_records;
-    new_mcc_records = (grk_simple_mcc_decorrelation_data*)grk_realloc(
-        tcp->mccRecords_, tcp->numMaxMccRecords_ * sizeof(grk_simple_mcc_decorrelation_data));
-    if(!new_mcc_records)
-    {
-      grk_free(tcp->mccRecords_);
-      tcp->mccRecords_ = nullptr;
-      tcp->numMaxMccRecords_ = 0;
-      tcp->numMccRecords_ = 0;
-      /* grklog.error( "Not enough memory to set up mct compressing"); */
-      return false;
-    }
-    tcp->mccRecords_ = new_mcc_records;
-    mcc_data = tcp->mccRecords_ + tcp->numMccRecords_;
-    memset(mcc_data, 0,
-           (tcp->numMaxMccRecords_ - tcp->numMccRecords_) *
-               sizeof(grk_simple_mcc_decorrelation_data));
-  }
-  mcc_data = tcp->mccRecords_ + tcp->numMccRecords_;
-  mcc_data->decorrelation_array_ = mct_deco_data;
-  mcc_data->is_irreversible_ = 1;
-  mcc_data->nb_comps_ = image->numcomps;
-  mcc_data->index_ = indix++;
-  mcc_data->offset_array_ = mct_offset_data;
-  ++tcp->numMccRecords_;
-
-  return true;
 }
 bool CodeStreamCompress::getNumTileParts(uint32_t* numTilePartsForAllTiles, GrkImage* image)
 {

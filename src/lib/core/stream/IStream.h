@@ -100,13 +100,6 @@ struct IStream : public t1_t2::IStreamWriter
   virtual bool isFromNetwork(void) = 0;
 
   /**
-   * @brief Writes 3 bytes from uint32_t as big endian
-   * @param value uint32_t to write
-   * @return true if successful
-   */
-  virtual bool write24u(uint32_t value) = 0;
-
-  /**
    * @brief Writes bytes to stream (no correction for endian!).
    * @param	buffer pointer to the data buffer holds the data
    * to be written.

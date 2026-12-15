@@ -216,11 +216,6 @@ struct BufferedStream : public IStream
     return callbacks_.readAtCallback_ != nullptr;
   }
 
-  bool write24u(uint32_t value) override
-  {
-    return write_non_template((const uint8_t*)&value, sizeof(uint32_t), 3);
-  }
-
   bool write8u(uint8_t value) override
   {
     return writeBytes(&value, 1) == 1;

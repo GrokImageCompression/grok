@@ -74,7 +74,6 @@ struct TileProcessorCompress : public ITileProcessorCompress, public TileProcess
   void buildCompressDAG(void);
   void runCompressionTasks(void);
   void releaseCompressDAG(void);
-  bool compressDAGSuccess(void) const;
   bool allocateTileRate(void);
   uint16_t getSlopeThreshold(void) const;
 
@@ -143,7 +142,6 @@ private:
   std::vector<std::unique_ptr<FlowComponent>> dwtFlows_;
   std::unique_ptr<FlowComponent> t1Flow_;
   std::vector<std::unique_ptr<WaveletFwdScheduleData>> dwtScratch_;
-  std::atomic<bool> dagSuccess_{true};
 };
 
 } // namespace grk

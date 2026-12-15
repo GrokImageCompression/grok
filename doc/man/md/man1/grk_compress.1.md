@@ -312,19 +312,14 @@ Offset of the image origin. The division in tile could be modified as the anchor
 
 Offset of the tile origin. The two values are respectively for X and Y axis offset. The tile anchor point can not be inside the image area. Default: no offset.
 
-`-Y, -MCT [0|1|2]`
+`-Y, -MCT [0|1]`
 
 Specify explicitly if a Multiple Component Transform has to be used. 
 
 * 0: no MCT 
 * 1: RGB->YCC conversion 
-* 2: custom MCT. 
 
-For custom MCT, `-m` option has to be used (see below). By default, `RGB`->`YCC` conversion is used if there are three components or more, otherwise no conversion.
-
-`-m, --custom-mct [file]`
-
-Use custom array-based MCT of 32 bit signed values, comma separated, line-by-line no specific separators between lines, no space allowed between values. If this option is used, it automatically sets `[-Y|-mct]` option equal to 2.
+By default, `RGB`->`YCC` conversion is used if there are three components or more, otherwise no conversion.
 
 `-Q, --capture-res [capture resolution X,capture resolution Y]`
 

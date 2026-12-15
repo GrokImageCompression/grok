@@ -609,10 +609,10 @@ TileCodingParams::TileCodingParams(const TileCodingParams& rhs)
       tccps_(nullptr), tilePartCounter_(rhs.tilePartCounter_),
       signalledNumTileParts_(rhs.signalledNumTileParts_),
       packets_(nullptr), // assume deep copy if needed, or set appropriately
-      mct_norms_(nullptr), mctDecodingMatrix_(nullptr), mctCodingMatrix_(nullptr),
-      mctRecords_(nullptr), numMctRecords_(rhs.numMctRecords_), numMaxMctRecords_(0),
-      mccRecords_(nullptr), numMccRecords_(rhs.numMccRecords_), numMaxMccRecords_(0),
-      cod_(rhs.cod_), ppt_(rhs.ppt_), qcd_(nullptr), // set to nullptr or clone if possible
+      mctDecodingMatrix_(nullptr), mctRecords_(nullptr), numMctRecords_(rhs.numMctRecords_),
+      numMaxMctRecords_(0), mccRecords_(nullptr), numMccRecords_(rhs.numMccRecords_),
+      numMaxMccRecords_(0), cod_(rhs.cod_), ppt_(rhs.ppt_),
+      qcd_(nullptr), // set to nullptr or clone if possible
       numComps_(rhs.numComps_), ht_(rhs.ht_)
 {
   memcpy(rates_, rhs.rates_, sizeof(rates_));
@@ -709,7 +709,7 @@ TileCodingParams::TileCodingParams(const TileCodingParams& rhs)
     qcd_ = QuantizerFactory::makeQuantizer(rhs.ht_, reversible, guardBits);
   }
 
-  // Deep copy other pointers if necessary, e.g. packets_, mct_norms_, mctCodingMatrix_,
+  // Deep copy other pointers if necessary, e.g. packets_,
   // pptMarkers_, pptBuffer_ For example, if they need deep copy, implement similarly For now,
   // assuming they are set to null or handled elsewhere If needed, add deep copy logic for them as
   // well
@@ -725,7 +725,6 @@ TileCodingParams::~TileCodingParams()
 
   delete[] pptBuffer_;
   delete[] tccps_;
-  grk_free(mctCodingMatrix_);
   grk_free(mctDecodingMatrix_);
   if(mccRecords_)
     grk_free(mccRecords_);
@@ -739,7 +738,6 @@ TileCodingParams::~TileCodingParams()
     }
     grk_free(mctRecords_);
   }
-  grk_free(mct_norms_);
   delete packets_;
   delete qcd_;
 }

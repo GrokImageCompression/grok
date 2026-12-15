@@ -256,36 +256,6 @@ private:
   bool write_SQcd_SQcc(uint16_t comp_no);
 
   /**
-   * Writes the MCT marker (Multiple Component Transform)
-   *
-   * @param       p_mct_record  MCT record
-   * @param       stream        buffered stream.
-
-   */
-  bool write_mct_record(grk_mct_data* p_mct_record, IStream* stream);
-
-  /**
-   * Writes the MCC marker (Multiple Component Collection)
-   *
-   * @param       p_mcc_record          MCC record
-   * @param       stream                buffered stream.
-
-   */
-  bool write_mcc_record(grk_simple_mcc_decorrelation_data* p_mcc_record, IStream* stream);
-
-  /**
-   * Writes the MCO marker (Multiple component transformation ordering)
-   *
-   */
-  bool write_mco();
-
-  /**
-   * Writes the CBD marker (Component bit depth definition)
-   *
-   */
-  bool write_cbd();
-
-  /**
    * Writes COC marker for each component.
    *
    */
@@ -320,12 +290,6 @@ private:
   bool write_eoc();
 
   /**
-   * Writes the CBD-MCT-MCC-MCO markers (Multi components transform)
-   *
-   */
-  bool write_mct_data_group();
-
-  /**
      * Calculates the total number of tile parts needed by the compressor to
      * compress such an image. If not enough memory is available, then the function return false.
      *
@@ -350,8 +314,6 @@ private:
    */
   bool validateProgressionOrders(const grk_progression* progressions, uint32_t numProgressions,
                                  uint8_t numresolutions, uint16_t numcomps, uint16_t numlayers);
-
-  bool init_mct_encoding(TileCodingParams* tcp, GrkImage* image);
 
   uint32_t totalTileParts_;
 

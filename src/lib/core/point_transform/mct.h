@@ -94,25 +94,6 @@ public:
    */
   static const double* get_norms_irrev(void);
 
-  /**
-   Custom MCT transform
-   @param p_coding_data    MCT data
-   @param n                size of components
-   @param p_data           components
-   @param numComps          nb of components (i.e. size of p_data)
-   @param is_signed        indicates if the data is signed
-   @return false if function encounter a problem, true otherwise
-   */
-  static bool compress_custom(uint8_t* p_coding_data, uint64_t n, uint8_t** p_data,
-                              uint16_t numComps, uint32_t is_signed);
-  /**
-   Calculate norm of MCT transform
-   @param pNorms         MCT data
-   @param nb_comps       number of components
-   @param pMatrix        components
-   */
-  static void calculate_norms(double* pNorms, uint16_t nb_comps, float* pMatrix);
-
 private:
   void genShift(uint16_t compno, int32_t sign, std::vector<ShiftInfo>& shiftInfo);
   void genShift(int32_t sign, std::vector<ShiftInfo>& shiftInfo);

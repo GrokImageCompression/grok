@@ -16,7 +16,6 @@
  */
 
 #include <cfloat>
-#include <cmath>
 #include <cassert>
 #include <climits>
 #include <cstddef>
@@ -944,7 +943,7 @@ GrkRC GrkCompress::parseCommandLine(int argc, const char* argv[], CompressInitPa
   std::string outDir, codeBlockDims, precinctDims, comment, imageOffset, displayRes, rawFormat,
       inputFile, license, server, inputFormat, outputFile, outputFormat, progressionOrder, poc,
       quality, captureRes, compressionRatios, roi, tiles, tileOffset, broadcast, cinema2K, logfile,
-      cinema4K, batchSrc, imf, customMCT, pluginPathStr;
+      cinema4K, batchSrc, imf, pluginPathStr;
 
   int32_t deviceId;
   uint8_t resolutions;
@@ -988,7 +987,6 @@ GrkRC GrkCompress::parseCommandLine(int argc, const char* argv[], CompressInitPa
   auto durationOpt =
       app.add_option("-l,--duration", duration, "Duration in seconds")->default_val(0);
   auto pltOpt = app.add_flag("-L,--plt", plt, "PLT marker");
-  auto customMCTOpt = app.add_option("-m,--custom-mct", customMCT, "MCT input file");
   auto modeOpt = app.add_option("-M,--mode", mode, "Mode")->default_val(0);
   auto resolutionsOpt =
       app.add_option("-n,--resolutions", resolutions, "Number of resolutions")->default_val(0);
@@ -1486,100 +1484,12 @@ GrkRC GrkCompress::parseCommandLine(int argc, const char* argv[], CompressInitPa
   if(mctOpt->count() > 0)
   {
     uint32_t mct_mode = mct;
-    if(mct_mode > 2)
+    if(mct_mode > 1)
     {
-      spdlog::error("Incorrect MCT value {}. Must be equal to 0, 1 or 2.", mct_mode);
+      spdlog::error("Incorrect MCT value {}. Must be equal to 0 or 1.", mct_mode);
       return GrkRCFail;
     }
     parameters->mct = (uint8_t)mct_mode;
-  }
-  if(customMCTOpt->count() > 0)
-  {
-    const char* lFilename = customMCT.c_str();
-    char* lMatrix = nullptr;
-    char* lCurrentPtr = nullptr;
-    float* lCurrentDoublePtr = nullptr;
-    float* lSpace = nullptr;
-    int* int_ptr = nullptr;
-    int lNbComp = 0, lTotalComp, lMctComp, i2;
-    size_t lStrLen, lStrFread;
-    uint32_t rc = 1;
-
-    /* Open file */
-    FILE* lFile = fopen(lFilename, "r");
-    if(!lFile)
-      goto cleanup;
-
-    /* Set size of file and read its content*/
-    if(GRK_FSEEK(lFile, 0U, SEEK_END))
-      goto cleanup;
-
-#undef ftell // Remove the three-argument ftell macro from tiffiop.h
-    lStrLen = (size_t)GRK_FTELL(lFile);
-    if(GRK_FSEEK(lFile, 0U, SEEK_SET))
-      goto cleanup;
-
-    lMatrix = (char*)malloc(lStrLen + 1);
-    if(!lMatrix)
-      goto cleanup;
-    lStrFread = fread(lMatrix, 1, lStrLen, lFile);
-    fclose(lFile);
-    lFile = nullptr;
-    if(lStrLen != lStrFread)
-      goto cleanup;
-
-    lMatrix[lStrLen] = 0;
-    lCurrentPtr = lMatrix;
-
-    /* replace ',' by 0 */
-    while(*lCurrentPtr != 0)
-    {
-      if(*lCurrentPtr == ' ')
-      {
-        *lCurrentPtr = 0;
-        ++lNbComp;
-      }
-      ++lCurrentPtr;
-    }
-    ++lNbComp;
-    lCurrentPtr = lMatrix;
-
-    lNbComp = (int)(sqrt(4 * lNbComp + 1) / 2. - 0.5);
-    lMctComp = lNbComp * lNbComp;
-    lTotalComp = lMctComp + lNbComp;
-    lSpace = (float*)malloc((size_t)lTotalComp * sizeof(float));
-    if(lSpace == nullptr)
-    {
-      free(lMatrix);
-      return GrkRCFail;
-    }
-    lCurrentDoublePtr = lSpace;
-    for(i2 = 0; i2 < lMctComp; ++i2)
-    {
-      lStrLen = strlen(lCurrentPtr) + 1;
-      *lCurrentDoublePtr++ = (float)atof(lCurrentPtr);
-      lCurrentPtr += lStrLen;
-    }
-
-    int_ptr = (int*)lCurrentDoublePtr;
-    for(i2 = 0; i2 < lNbComp; ++i2)
-    {
-      lStrLen = strlen(lCurrentPtr) + 1;
-      *int_ptr++ = atoi(lCurrentPtr);
-      lCurrentPtr += lStrLen;
-    }
-
-    /* TODO should not be here ! */
-    grk_set_MCT(parameters, lSpace, (int*)(lSpace + lMctComp), (uint32_t)lNbComp);
-
-    rc = 0;
-  cleanup:
-    if(lFile)
-      fclose(lFile);
-    free(lSpace);
-    free(lMatrix);
-    if(rc)
-      return GrkRCFail;
   }
   if(roiOpt->count() > 0)
   {
@@ -2160,11 +2070,6 @@ GrkRC GrkCompress::parseCommandLine(int argc, const char* argv[], CompressInitPa
   {
     parameters->mct = 0;
   }
-  if(parameters->mct == 2 && !parameters->mct_data)
-  {
-    spdlog::error("Custom MCT has been set but no array-based MCT has been provided.");
-    return GrkRCFail;
-  }
 
   return GrkRCSuccess;
 }
@@ -2325,12 +2230,6 @@ static uint64_t pluginCompressCallback(grk_plugin_compress_user_callback_info* i
     {
       spdlog::error("RGB->YCC conversion cannot be used:");
       spdlog::error("Input image has less than 3 components");
-      goto cleanup;
-    }
-    if((frameParameters.mct == 2) && (!frameParameters.mct_data))
-    {
-      spdlog::error("Custom MCT has been set but no array-based MCT");
-      spdlog::error("has been provided.");
       goto cleanup;
     }
   }

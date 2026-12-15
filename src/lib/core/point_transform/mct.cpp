@@ -972,65 +972,6 @@ void Mct::genShift(int32_t sign, std::vector<ShiftInfo>& shiftInfo)
     genShift(i, sign, shiftInfo);
 }
 
-void Mct::calculate_norms(double* pNorms, uint16_t pNbComps, float* pMatrix)
-{
-  float CurrentValue;
-  double* Norms = (double*)pNorms;
-  float* Matrix = (float*)pMatrix;
-
-  uint32_t i;
-  for(i = 0; i < pNbComps; ++i)
-  {
-    Norms[i] = 0;
-    uint32_t Index = i;
-    uint32_t j;
-    for(j = 0; j < pNbComps; ++j)
-    {
-      CurrentValue = Matrix[Index];
-      Index += pNbComps;
-      Norms[i] += (double)CurrentValue * CurrentValue;
-    }
-    Norms[i] = sqrt(Norms[i]);
-  }
-}
-
-bool Mct::compress_custom(uint8_t* mct_matrix, uint64_t n, uint8_t** pData, uint16_t pNbComp,
-                          [[maybe_unused]] uint32_t isSigned)
-{
-  auto Mct = (float*)mct_matrix;
-  uint32_t NbMatCoeff = pNbComp * pNbComp;
-  auto data = (int32_t**)pData;
-  uint32_t Multiplicator = 1 << 13;
-  auto CurrentData = (int32_t*)grk_malloc((pNbComp + NbMatCoeff) * sizeof(int32_t));
-  if(!CurrentData)
-    return false;
-
-  auto CurrentMatrix = CurrentData + pNbComp;
-
-  for(uint64_t i = 0; i < NbMatCoeff; ++i)
-    CurrentMatrix[i] = (int32_t)(*(Mct++) * (float)Multiplicator);
-
-  for(uint64_t i = 0; i < n; ++i)
-  {
-    for(uint32_t j = 0; j < pNbComp; ++j)
-      CurrentData[j] = (*(data[j]));
-    for(uint32_t j = 0; j < pNbComp; ++j)
-    {
-      auto MctPtr = CurrentMatrix;
-      *(data[j]) = 0;
-      for(uint32_t k = 0; k < pNbComp; ++k)
-      {
-        *(data[j]) += fix_mul(*MctPtr, CurrentData[k]);
-        ++MctPtr;
-      }
-      ++data[j];
-    }
-  }
-  grk_free(CurrentData);
-
-  return true;
-}
-
 /* <summary> */
 /* This table contains the norms of the basis function of the reversible MCT. */
 /* </summary> */
