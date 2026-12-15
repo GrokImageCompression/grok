@@ -875,6 +875,8 @@ pub enum TileFeed {
     Fetched(FetchedPacketFeed),
 }
 
+const TILE_PART_HEAD_BYTES: u64 = 256;
+
 /// `max_layers` keeps only the first that many quality layers (0 = all),
 /// truncating the coding passes the dropped layers carry. `use_plt` lets the
 /// parse hop over non-contributing packets by their PLT lengths. `window`
@@ -952,9 +954,12 @@ pub fn draft(
         if e.length < 14 {
             return Err(DecodeError::Logic("plan: TLM tile-part too short".into()));
         }
-        // page caches read whole 4 KB pages, so a read ending on a page boundary costs no extra disk reads
-        let head_end = (e.offset + 256)
-            .next_multiple_of(4096)
+        let mut head_end = e.offset + TILE_PART_HEAD_BYTES;
+        if file.is_local_file() {
+            // page caches read whole 4 KB pages, so a read ending on a page boundary costs no extra disk reads
+            head_end = head_end.next_multiple_of(4096);
+        }
+        let head_end = head_end
             .min(e.offset + e.length)
             .min(codestream_end)
             .max(e.offset + 12);
@@ -4755,6 +4760,44 @@ mod tests {
 
         fn is_local_file(&self) -> bool {
             self.local_file
+        }
+    }
+
+    struct ReadLog {
+        bytes: Vec<u8>,
+        local_file: bool,
+        reads: Mutex<Vec<Range<u64>>>,
+    }
+
+    impl ReadAt for ReadLog {
+        fn draw_at(&self, buf: &mut [u8], off: u64) -> std::io::Result<()> {
+            self.reads.lock().unwrap().push(off..off + buf.len() as u64);
+            self.bytes.draw_at(buf, off)
+        }
+
+        fn extent(&self) -> std::io::Result<u64> {
+            self.bytes.extent()
+        }
+
+        fn is_local_file(&self) -> bool {
+            self.local_file
+        }
+    }
+
+    #[test]
+    fn only_local_files_read_the_tile_part_head_to_a_page_boundary() {
+        let mut packets = synth_packets();
+        packets.push(vec![0; 2 * 4096]);
+        for (local_file, head_end) in [(false, TILE_PART_HEAD_BYTES), (true, 4096)] {
+            let file = ReadLog {
+                bytes: assemble_stream(&packets, &[]),
+                local_file,
+                reads: Mutex::default(),
+            };
+            draft_plan(&file, &synth_header(), 0, 0, PltUse::Ignore, None, false)
+                .expect("stream drafts");
+            let reads = file.reads.into_inner().unwrap();
+            assert_eq!(reads[..2], [0..12, 0..head_end]);
         }
     }
 
