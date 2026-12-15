@@ -1888,7 +1888,7 @@ bool mercuryFastPath(CodeStreamDecompress& cs)
   const bool asyncDecode =
       cs.cp_.asynchronous_ && cs.cp_.simulate_synchronous_ && cs.tileCompletion_;
   IStream* inputStream = cs.getStream();
-  // mercury downloads a network stream whole before decoding it
+  // classic makes fewer http requests than mercury for tiled images
   if(!mercuryForced && cs.cp_.t_grid_width_ * cs.cp_.t_grid_height_ > 1 && inputStream &&
      inputStream->isFromNetwork())
     MFP_BAIL("multi-tile network image");
@@ -2101,7 +2101,8 @@ bool mercuryFastPath(CodeStreamDecompress& cs)
       memReader.base = stream->currPtr();
       ok = memReader.base != nullptr;
     }
-    else if(ok && stream->isFromNetwork())
+    else if(ok && stream->isFromNetwork() &&
+            (cs.region_.empty() || cs.region_ == cs.headerImage_->getBounds()))
     {
       // on demand reads of a 812 MB tile over http took more than 900 s, one whole read took 11 s
       auto& bytes = readers->networkStreamBytes;
