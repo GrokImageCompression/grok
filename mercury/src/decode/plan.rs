@@ -387,7 +387,6 @@ pub fn ceildivpow2(a: u32, b: u8) -> u32 {
 /// seeking forward; the window refills lazily.
 struct StreamWin<'f> {
     file: &'f dyn ReadAt,
-    file_len: u64,
     buf: Vec<u8>,
     /// File offset of buf[0].
     buf_off: u64,
@@ -401,24 +400,22 @@ const WIN_SIZE: usize = 4 << 20;
 const MIN_WINDOW_READ: usize = 64 << 10;
 
 impl<'f> StreamWin<'f> {
-    fn warp(file: &'f dyn ReadAt) -> std::io::Result<Self> {
-        let file_len = file.extent()?;
-        Ok(StreamWin {
+    fn warp(file: &'f dyn ReadAt) -> Self {
+        StreamWin {
             file,
-            file_len,
             buf: Vec::new(),
             buf_off: 0,
             valid: 0,
             header_bytes_since_refill: 0,
             kept: None,
-        })
+        }
     }
 
-    fn keeping(file: &'f dyn ReadAt) -> std::io::Result<Self> {
-        Ok(StreamWin {
+    fn keeping(file: &'f dyn ReadAt) -> Self {
+        StreamWin {
             kept: Some(Vec::new()),
-            ..Self::warp(file)?
-        })
+            ..Self::warp(file)
+        }
     }
 
     fn into_kept(mut self) -> Vec<FetchedRun> {
@@ -439,17 +436,11 @@ impl<'f> StreamWin<'f> {
         self.valid = 0;
     }
 
-    fn byte_at(&mut self, off: u64) -> std::io::Result<u8> {
-        if off >= self.file_len {
-            return Err(std::io::Error::new(
-                std::io::ErrorKind::UnexpectedEof,
-                "packet header read past end of file",
-            ));
-        }
+    fn byte_at(&mut self, off: u64, tile_part_end: u64) -> std::io::Result<u8> {
         let covered = off >= self.buf_off && off < self.buf_off + self.valid as u64;
         if !covered {
             let read_len = (self.header_bytes_since_refill * 2).clamp(MIN_WINDOW_READ, WIN_SIZE);
-            let mut n = read_len.min((self.file_len - off) as usize);
+            let mut n = read_len.min((tile_part_end - off) as usize);
             if let Some(run_end) = self.file.fetched_run_end(off) {
                 n = n.min((run_end - off) as usize);
             }
@@ -480,7 +471,7 @@ impl HeaderBytes for TilePartBytes<'_, '_> {
             return Err(PacketError::Truncated);
         }
         self.win
-            .byte_at(self.origin + index)
+            .byte_at(self.origin + index, self.origin + self.limit)
             .map_err(|e| PacketError::Read(e.to_string()))
     }
 }
@@ -1001,8 +992,7 @@ pub fn draft(
         StreamWin::keeping(file)
     } else {
         StreamWin::warp(file)
-    }
-    .map_err(io_snag)?;
+    };
     let mut tiles: Vec<Option<Box<TilePlan>>> = (0..num_tiles).map(|_| None).collect();
     let mut fetched: Vec<FetchedRun> = Vec::new();
     let mut feed: Option<TileFeed> = None;
@@ -1897,7 +1887,7 @@ impl PacketFeed {
             grids,
             stream,
         };
-        let mut win = StreamWin::warp(bytes).map_err(io_snag)?;
+        let mut win = StreamWin::warp(bytes);
         let mut cursor = FillCursor::default();
         let mut sealed = FillCursor::default();
         let mut prec_states: Vec<Vec<Vec<Option<PrecState>>>> = grids
@@ -2521,7 +2511,7 @@ fn comb_claims_in_parallel(
 ) -> Result<(), DecodeError> {
     let groups = claims.groups;
     if threads == 0 {
-        let mut win = StreamWin::warp(tile.file).map_err(io_snag)?;
+        let mut win = StreamWin::warp(tile.file);
         for chunk in groups.chunks(PRECINCTS_PER_CLAIM) {
             let claim = PrecinctClaim {
                 groups: chunk,
@@ -2546,14 +2536,7 @@ fn comb_claims_in_parallel(
             let sender = sender.clone();
             let (next_claim, abort) = (&next_claim, &abort);
             scope.spawn(move || {
-                let mut win = match StreamWin::warp(tile.file) {
-                    Ok(win) => win,
-                    Err(e) => {
-                        abort.store(true, Ordering::Relaxed);
-                        let _ = sender.send(Err(io_snag(e)));
-                        return;
-                    }
-                };
+                let mut win = StreamWin::warp(tile.file);
                 loop {
                     let first = next_claim.fetch_add(PRECINCTS_PER_CLAIM, Ordering::Relaxed);
                     if first >= groups.len() || abort.load(Ordering::Relaxed) {
@@ -3304,11 +3287,15 @@ mod tests {
     fn sparse_headers_skip_the_packet_bodies() {
         let packet_len = 1 << 20;
         let packets = 8;
-        let file = counting_file(packet_len * packets);
-        let mut win = StreamWin::warp(&file).unwrap();
+        let len = packet_len * packets;
+        let file = counting_file(len);
+        let mut win = StreamWin::warp(&file);
         for packet in 0..packets {
             let off = packet * packet_len;
-            assert_eq!(win.byte_at(off as u64).unwrap(), (off % 251) as u8);
+            assert_eq!(
+                win.byte_at(off as u64, len as u64).unwrap(),
+                (off % 251) as u8
+            );
         }
         let bytes_read = file.bytes_read.load(std::sync::atomic::Ordering::Relaxed);
         assert_eq!(bytes_read, (packets * MIN_WINDOW_READ) as u64);
@@ -3318,9 +3305,12 @@ mod tests {
     fn dense_headers_grow_the_read() {
         let len = 8 * WIN_SIZE;
         let file = counting_file(len);
-        let mut win = StreamWin::warp(&file).unwrap();
+        let mut win = StreamWin::warp(&file);
         for off in 0..len {
-            assert_eq!(win.byte_at(off as u64).unwrap(), (off % 251) as u8);
+            assert_eq!(
+                win.byte_at(off as u64, len as u64).unwrap(),
+                (off % 251) as u8
+            );
         }
         let reads = file.reads.load(std::sync::atomic::Ordering::Relaxed);
         assert!(reads < 32, "{reads} reads");
@@ -3336,14 +3326,29 @@ mod tests {
         file[WIN_SIZE - 1] = 0x22;
         file[WIN_SIZE] = 0x33;
         file[past] = 0x44;
-        let mut win = StreamWin::warp(&file).unwrap();
-        assert_eq!(win.byte_at(0).unwrap(), 0x11);
-        assert_eq!(win.byte_at((WIN_SIZE - 1) as u64).unwrap(), 0x22);
-        assert_eq!(win.byte_at(WIN_SIZE as u64).unwrap(), 0x33);
-        assert_eq!(win.byte_at(past as u64).unwrap(), 0x44);
+        let mut win = StreamWin::warp(&file);
+        let end = file.len() as u64;
+        assert_eq!(win.byte_at(0, end).unwrap(), 0x11);
+        assert_eq!(win.byte_at((WIN_SIZE - 1) as u64, end).unwrap(), 0x22);
+        assert_eq!(win.byte_at(WIN_SIZE as u64, end).unwrap(), 0x33);
+        assert_eq!(win.byte_at(past as u64, end).unwrap(), 0x44);
         // still the file byte after the window slid forward
-        assert_eq!(win.byte_at(0).unwrap(), 0x11);
-        assert!(win.byte_at(file.len() as u64).is_err());
+        assert_eq!(win.byte_at(0, end).unwrap(), 0x11);
+    }
+
+    #[test]
+    fn a_window_read_stops_at_the_tile_part_end() {
+        const PACKET_BYTES: u64 = 33;
+        let file = counting_file(MIN_WINDOW_READ * 2);
+        let mut win = StreamWin::warp(&file);
+        let mut reader = PacketBitReader::warp(TilePartBytes {
+            win: &mut win,
+            origin: 1,
+            limit: PACKET_BYTES,
+        });
+        assert_eq!(reader.pluck_bits(8).unwrap(), 1);
+        let bytes_read = file.bytes_read.load(std::sync::atomic::Ordering::Relaxed);
+        assert_eq!(bytes_read, PACKET_BYTES);
     }
 
     #[test]
@@ -3351,7 +3356,7 @@ mod tests {
         const AT: usize = (256 << 10) + 7;
         let mut file = vec![0u8; AT + 1];
         file[AT] = 0b1010_0000;
-        let mut win = StreamWin::warp(&file).unwrap();
+        let mut win = StreamWin::warp(&file);
         let mut reader = PacketBitReader::warp(TilePartBytes {
             win: &mut win,
             origin: 0,
@@ -3362,7 +3367,7 @@ mod tests {
         }
         assert_eq!(reader.pluck_bits(4).unwrap(), 0b1010);
 
-        let mut win = StreamWin::warp(&file).unwrap();
+        let mut win = StreamWin::warp(&file);
         let mut reader = PacketBitReader::warp(TilePartBytes {
             win: &mut win,
             origin: 0,
