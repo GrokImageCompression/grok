@@ -438,6 +438,52 @@ bool mercuryNetworkStreamIsReadOnce(const Layout& layout, const std::vector<uint
   return ok && callsStayedSerial(label, stream);
 }
 
+bool mercuryNetworkRegionIsReadInPieces(const Layout& layout, const std::vector<uint8_t>& bytes)
+{
+  std::string label = "mercury region from a network stream";
+  setMercury(nullptr);
+  CallbackStream stream;
+  stream.bytes = bytes;
+  const uint32_t regionStart = 1000;
+  const uint32_t regionSize = 256;
+  grk_decompress_parameters params = {};
+  params.dw_x0 = regionStart;
+  params.dw_y0 = regionStart;
+  params.dw_x1 = regionStart + regionSize;
+  params.dw_y1 = regionStart + regionSize;
+  const bool fromNetwork = true;
+  grk_object* codec = openDecoder(label, stream, bytes.size(), params, fromNetwork);
+  if(!codec)
+    return false;
+  bool ok = grk_decompress(codec, nullptr);
+  grk_image* image = ok ? grk_decompress_get_image(codec) : nullptr;
+  ok = image && image->comps[0].data && image->comps[0].w == regionSize &&
+       image->comps[0].h == regionSize;
+  if(!ok)
+    fprintf(stderr, "%s: no usable image\n", label.c_str());
+  for(uint32_t y = 0; ok && y < regionSize; ++y)
+    for(uint32_t x = 0; ok && x < regionSize; ++x)
+      if(sampleAt(image->comps[0], (uint64_t)y * image->comps[0].stride + x) !=
+         noiseSample(regionStart + x, regionStart + y))
+      {
+        fprintf(stderr, "%s: sample mismatch at x %u, y %u\n", label.c_str(), x, y);
+        ok = false;
+      }
+  grk_object_unref(codec);
+  if(ok && !logContains(MERCURY_SYNC_MARKER))
+  {
+    fprintf(stderr, "%s: fell back to the classic pipeline\n", label.c_str());
+    ok = false;
+  }
+  if(ok && stream.bytesRead > bytes.size() / 2)
+  {
+    fprintf(stderr, "%s: read %llu bytes of a %zu byte stream\n", label.c_str(),
+            (unsigned long long)stream.bytesRead, bytes.size());
+    ok = false;
+  }
+  return ok && callsStayedSerial(label, stream) && mercuryReadInPieces(label, stream);
+}
+
 bool mercuryRepeatDecode(const Layout& layout, const std::vector<uint8_t>& bytes)
 {
   std::string label = "mercury repeat decode";
@@ -525,6 +571,8 @@ int runMercury(void)
   if(!mercurySwaths(layout, bytes))
     result = 1;
   if(!mercuryNetworkStreamIsReadOnce(layout, bytes))
+    result = 1;
+  if(!mercuryNetworkRegionIsReadInPieces(layout, bytes))
     result = 1;
   if(!mercuryRepeatDecode(layout, bytes))
     result = 1;
