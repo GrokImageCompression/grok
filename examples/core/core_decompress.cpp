@@ -32,6 +32,7 @@ Complex example demonstrating a variety of options for decompression
 
 #include "grok.h"
 #include "grk_examples_config.h"
+#include "util/grk_fseek.h"
 #include <CLI/CLI.hpp>
 
 #ifdef _WIN32
@@ -116,7 +117,7 @@ static size_t stream_read_at_fn(uint8_t* buffer, size_t numBytes, uint64_t offse
       readBytes = std::min(numBytes, sinfo->dataLen_ - (size_t)offset);
     memcpy(buffer, sinfo->data_ + offset, readBytes);
   }
-  else if(fseek(sinfo->fp_, (long int)offset, SEEK_SET) == 0)
+  else if(GRK_FSEEK(sinfo->fp_, (int64_t)offset, SEEK_SET) == 0)
   {
     readBytes = fread(buffer, 1, numBytes, sinfo->fp_);
   }
@@ -668,9 +669,9 @@ int main([[maybe_unused]] int argc, [[maybe_unused]] const char** argv)
     }
 
     // Get file size
-    fseek(file, 0, SEEK_END);
-    len = (size_t)ftell(file);
-    fseek(file, 0, SEEK_SET);
+    GRK_FSEEK(file, 0, SEEK_END);
+    len = (size_t)GRK_FTELL(file);
+    GRK_FSEEK(file, 0, SEEK_SET);
 
     // Allocate buffer
     buf = (uint8_t*)malloc(len);
@@ -741,8 +742,8 @@ int main([[maybe_unused]] int argc, [[maybe_unused]] const char** argv)
         goto beach;
       }
       // Move the file pointer to the end and get the file size
-      fseek(sinfo.fp_, 0, SEEK_END);
-      auto len = ftell(sinfo.fp_);
+      GRK_FSEEK(sinfo.fp_, 0, SEEK_END);
+      auto len = GRK_FTELL(sinfo.fp_);
       if(len == -1)
         goto beach;
       streamParams.stream_len = (size_t)len;

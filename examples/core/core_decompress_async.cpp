@@ -41,6 +41,7 @@ This pattern is used by the GDAL JP2Grok driver:
 
 #include "grok.h"
 #include "grk_examples_config.h"
+#include "util/grk_fseek.h"
 #include <CLI/CLI.hpp>
 
 #ifdef _WIN32
@@ -126,7 +127,7 @@ static size_t stream_read_at_fn_async(uint8_t* buffer, size_t numBytes, uint64_t
       readBytes = std::min(numBytes, sinfo->dataLen_ - (size_t)offset);
     memcpy(buffer, sinfo->data_ + offset, readBytes);
   }
-  else if(fseek(sinfo->fp_, (long int)offset, SEEK_SET) == 0)
+  else if(GRK_FSEEK(sinfo->fp_, (int64_t)offset, SEEK_SET) == 0)
   {
     readBytes = fread(buffer, 1, numBytes, sinfo->fp_);
   }
@@ -383,8 +384,8 @@ int main([[maybe_unused]] int argc, [[maybe_unused]] const char** argv)
         fprintf(stderr, "Failed to open file %s for reading\n", inputFilePath.c_str());
         goto beach;
       }
-      fseek(sinfo.fp_, 0, SEEK_END);
-      auto len = ftell(sinfo.fp_);
+      GRK_FSEEK(sinfo.fp_, 0, SEEK_END);
+      auto len = GRK_FTELL(sinfo.fp_);
       if(len == -1)
         goto beach;
       streamParams.stream_len = (size_t)len;
