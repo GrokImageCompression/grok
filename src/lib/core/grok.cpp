@@ -1743,6 +1743,7 @@ GRK_API int32_t GRK_CALLCONV grk_plugin_batch_memory_begin(grk_plugin_batch_memo
   batchMemorySlopeHint.store(0, std::memory_order_relaxed);
   batchMemory.t2Parameters.apply_xyz_transform = false;
   batchMemory.t2Parameters.mct = gpupParameters.mct;
+  batchMemory.t2Parameters.num_threads = 1;
   batchMemory.callback = info.callback;
   batchMemory.user = info.user;
   batchMemory.sourceFormat = info.source_format;

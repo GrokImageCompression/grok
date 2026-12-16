@@ -824,6 +824,7 @@ GrkRC GrkCompress::pluginMain(int argc, const char* argv[], CompressInitParams* 
   initInfo.device_id = initParams->parameters.device_id;
   initInfo.license = initParams->license_.c_str();
   initInfo.server = initParams->server_.c_str();
+  initInfo.num_threads = initParams->parameters.num_threads;
   {
     const char* debug_env = std::getenv("GRK_DEBUG");
     initInfo.verbose = debug_env && std::atoi(debug_env) >= 3;
@@ -2219,6 +2220,8 @@ static uint64_t pluginCompressCallback(grk_plugin_compress_user_callback_info* i
 
   // a plugin batch shares parameters across frames of different shapes
   frameParameters = *parameters;
+  if(info->tile)
+    frameParameters.num_threads = 1;
   /* Decide if MCT should be used */
   if(frameParameters.mct == 255)
   { /* mct mode has not been set in commandline */
