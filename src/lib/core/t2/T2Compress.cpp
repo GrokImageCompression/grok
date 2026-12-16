@@ -98,7 +98,7 @@ bool T2Compress::compressPacketsSimulate(uint16_t tile_no, uint16_t max_layers,
     markers->pushInit(isFinal);
   auto headerStore = isFinal ? tileProcessor->getPacketHeaderStore() : nullptr;
   if(headerStore)
-    headerStore->clear();
+    headerStore->startSimulation();
   std::vector<uint64_t> componentBytes(max_comp);
   // PLT lengths must follow stream order: every tile part of one progression, then the next
   for(uint32_t poc = 0; poc < pocno; ++poc)
@@ -152,6 +152,13 @@ bool T2Compress::compressPacketsSimulate(uint16_t tile_no, uint16_t max_layers,
 
   return true;
 }
+static bool packetHeaderIsStored(Resolution* res, uint64_t precinctIndex)
+{
+  return std::all_of(res->band, res->band + res->numBands_, [precinctIndex](const Subband& band) {
+    return precinctIndex < band.precincts_.size() &&
+           static_cast<PrecinctCompress*>(band.precincts_[precinctIndex])->packetHeaderStored_;
+  });
+}
 bool T2Compress::compressPacketSimulate(TileCodingParams* tcp, PacketIter* pi,
                                         uint32_t* packet_bytes_written,
                                         uint32_t max_bytes_available, PLMarker* markers,
@@ -177,6 +184,18 @@ bool T2Compress::compressPacketSimulate(TileCodingParams* tcp, PacketIter* pi,
   if(tileProcessor->getPacketTracker()->is_packet_encoded(compno, resno, precinctIndex, layno))
     return true;
   tileProcessor->getPacketTracker()->packet_encoded(compno, resno, precinctIndex, layno);
+  // packet headers of later layers depend on the passes in earlier layers
+  if(headerStore && tcp->numLayers_ == 1 && packetHeaderIsStored(res, precinctIndex))
+  {
+    auto packetBytes = headerStore->copyFromPreviousSimulation(layno, compno, resno, precinctIndex);
+    if(packetBytes)
+    {
+      if(*packetBytes > max_bytes_available)
+        return false;
+      *packet_bytes_written = *packetBytes;
+      return !markers || markers->pushPL(*packetBytes);
+    }
+  }
   if(tcp->csty_ & CP_CSTY_SOP)
   {
     if(max_bytes_available < 6)
@@ -235,6 +254,7 @@ bool T2Compress::compressPacketSimulate(TileCodingParams* tcp, PacketIter* pi,
       if(max_bytes_available != UINT_MAX)
         max_bytes_available -= layer->len;
     }
+    static_cast<PrecinctCompress*>(prc)->packetHeaderStored_ = headerStore != nullptr;
   }
   if(byteCount > UINT_MAX)
   {
@@ -244,6 +264,8 @@ bool T2Compress::compressPacketSimulate(TileCodingParams* tcp, PacketIter* pi,
     return false;
   }
   *packet_bytes_written = (uint32_t)byteCount;
+  if(headerStore)
+    headerStore->setPacketBytes((uint32_t)byteCount);
   // if (debug)
   //     printf("c=%d p=%d r=%d l=%d bytes=%d available=%d\n",
   //     compno,precinctIndex,resno,layno,byteCount, max_bytes_available);

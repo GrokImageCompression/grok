@@ -163,6 +163,8 @@ struct PrecinctCompress : public Precinct
 
   void compactBlockStorage(void);
 
+  bool packetHeaderStored_ = false;
+
 private:
   PrecinctImpl* makeImpl(void) override;
   uint8_t maxPasses_;

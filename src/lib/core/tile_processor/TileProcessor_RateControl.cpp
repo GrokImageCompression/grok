@@ -92,6 +92,7 @@ void TileProcessorCompress::resetRateControlInclusion(void)
         auto band = res->band + bandIndex;
         for(auto prc : band->precincts_)
         {
+          static_cast<PrecinctCompress*>(prc)->packetHeaderStored_ = false;
           for(uint32_t cblkno = 0; cblkno < prc->getNumCblks(); ++cblkno)
           {
             auto cblk = prc->getCompressBlock(cblkno);
@@ -124,6 +125,7 @@ void TileProcessorCompress::makeLayerEmpty(uint16_t layno)
         auto band = res->band + bandIndex;
         for(auto precinct : band->precincts_)
         {
+          static_cast<PrecinctCompress*>(precinct)->packetHeaderStored_ = false;
           for(uint32_t codeBlockIndex = 0; codeBlockIndex < precinct->getNumCblks();
               ++codeBlockIndex)
           {
@@ -256,6 +258,7 @@ bool TileProcessorCompress::makeLayerFeasible(uint16_t layno, uint16_t thresh, b
         auto band = res->band + bandIndex;
         for(auto prc : band->precincts_)
         {
+          static_cast<PrecinctCompress*>(prc)->packetHeaderStored_ = false;
           for(uint32_t cblkno = 0; cblkno < prc->getNumCblks(); cblkno++)
           {
             auto cblk = prc->getCompressBlock(cblkno);
@@ -444,6 +447,7 @@ bool TileProcessorCompress::pcrdBisectFeasible(uint32_t* allPacketBytes, bool di
 
   std::vector<t1::CodeblockCompress*> flatCodeblocks;
   std::vector<uint16_t> blockComponent;
+  std::vector<PrecinctCompress*> blockPrecinct;
   for(uint16_t compno = 0; compno < tile_->numcomps_; compno++)
   {
     auto tilec = tile_->comps_ + compno;
@@ -459,6 +463,7 @@ bool TileProcessorCompress::pcrdBisectFeasible(uint32_t* allPacketBytes, bool di
           {
             flatCodeblocks.push_back(prc->getCompressBlock(cblkno));
             blockComponent.push_back(compno);
+            blockPrecinct.push_back(static_cast<PrecinctCompress*>(prc));
           }
         }
       }
@@ -511,6 +516,7 @@ bool TileProcessorCompress::pcrdBisectFeasible(uint32_t* allPacketBytes, bool di
       if(included.passes != appliedPasses[i])
       {
         appliedPasses[i] = included.passes;
+        blockPrecinct[i]->packetHeaderStored_ = false;
         auto layer = cblk->getLayer(layno);
         layer->totalPasses_ = included.passes;
         layer->distortion = included.distortion;
@@ -612,7 +618,6 @@ bool TileProcessorCompress::pcrdBisectFeasible(uint32_t* allPacketBytes, bool di
           std::fill(previousBytes.begin(), previousBytes.end(), 0);
       }
       uint64_t measuredPasses = 0;
-      bool haveEstimate = false;
       auto estimatedHeaders = [&](uint16_t compno, uint32_t thresh) -> uint64_t {
         if(!measuredPasses)
           return measuredHeaders[compno];
@@ -662,7 +667,6 @@ bool TileProcessorCompress::pcrdBisectFeasible(uint32_t* allPacketBytes, bool di
             body += bodyBytesAt(compno, thresh);
           measuredHeaders[0] = totalBytes - previousTotal - body;
         }
-        haveEstimate = true;
         if(totalBytes > maxLayerLength)
           return false;
         if(componentCap)
@@ -738,14 +742,6 @@ bool TileProcessorCompress::pcrdBisectFeasible(uint32_t* allPacketBytes, bool di
             if(!passesAbove[thresh + 1])
             {
               upper = thresh;
-              continue;
-            }
-            if(!haveEstimate)
-            {
-              if(measureAt(thresh))
-                upper = thresh;
-              else
-                lower = thresh;
               continue;
             }
             if(fitsEstimated(thresh))
@@ -890,6 +886,7 @@ void TileProcessorCompress::makeLayerFinal(uint16_t layno)
         auto band = res->band + bandIndex;
         for(auto prc : band->precincts_)
         {
+          static_cast<PrecinctCompress*>(prc)->packetHeaderStored_ = false;
           for(uint32_t cblkno = 0; cblkno < prc->getNumCblks(); cblkno++)
           {
             auto cblk = prc->getCompressBlock(cblkno);

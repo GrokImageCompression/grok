@@ -19,6 +19,7 @@
 
 #include <algorithm>
 #include <cstdint>
+#include <optional>
 #include <span>
 #include <tuple>
 #include <vector>
@@ -31,21 +32,43 @@ namespace grk
 class PacketHeaderStore : public t1_t2::IStreamWriter
 {
 public:
-  void clear()
+  void startSimulation()
   {
+    std::swap(previousBytes_, bytes_);
+    std::swap(previousHeaders_, headers_);
+    previousComplete_ = complete_;
     bytes_.clear();
     headers_.clear();
     complete_ = false;
   }
   void beginHeader(uint16_t layno, uint16_t compno, uint8_t resno, uint64_t precinctIndex)
   {
-    headers_.push_back({{layno, compno, resno, precinctIndex}, bytes_.size(), 0});
+    headers_.push_back({{layno, compno, resno, precinctIndex}, bytes_.size(), 0, 0});
   }
   size_t endHeader()
   {
     auto& header = headers_.back();
     header.length = bytes_.size() - header.offset;
     return header.length;
+  }
+  void setPacketBytes(uint32_t packetBytes)
+  {
+    headers_.back().packetBytes = packetBytes;
+  }
+  std::optional<uint32_t> copyFromPreviousSimulation(uint16_t layno, uint16_t compno, uint8_t resno,
+                                                     uint64_t precinctIndex)
+  {
+    if(!previousComplete_)
+      return {};
+    auto previous = findHeader(previousHeaders_, {layno, compno, resno, precinctIndex});
+    if(!previous)
+      return {};
+    beginHeader(layno, compno, resno, precinctIndex);
+    auto header = previousBytes_.begin() + (ptrdiff_t)previous->offset;
+    bytes_.insert(bytes_.end(), header, header + (ptrdiff_t)previous->length);
+    endHeader();
+    setPacketBytes(previous->packetBytes);
+    return previous->packetBytes;
   }
   void markComplete()
   {
@@ -58,10 +81,8 @@ public:
   {
     if(!complete_)
       return {};
-    Key key{layno, compno, resno, precinctIndex};
-    auto header = std::lower_bound(headers_.begin(), headers_.end(), key,
-                                   [](const Header& h, const Key& k) { return h.key < k; });
-    if(header == headers_.end() || header->key != key)
+    auto header = findHeader(headers_, {layno, compno, resno, precinctIndex});
+    if(!header)
       return {};
     return {bytes_.data() + header->offset, header->length};
   }
@@ -86,7 +107,17 @@ private:
     Key key;
     size_t offset;
     size_t length;
+    uint32_t packetBytes;
   };
+  static const Header* findHeader(const std::vector<Header>& headers, const Key& key)
+  {
+    auto header = std::lower_bound(headers.begin(), headers.end(), key,
+                                   [](const Header& h, const Key& k) { return h.key < k; });
+    return header == headers.end() || header->key != key ? nullptr : &*header;
+  }
+  std::vector<uint8_t> previousBytes_;
+  std::vector<Header> previousHeaders_;
+  bool previousComplete_ = false;
   std::vector<uint8_t> bytes_;
   std::vector<Header> headers_;
   bool complete_ = false;
