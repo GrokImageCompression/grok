@@ -56,7 +56,6 @@ struct ITileProcessorCompress;
 #include "RateControl.h"
 #include "RateInfo.h"
 #include "CompressScheduler.h"
-#include "TFSingleton.h"
 #include "TileProcessorCompress.h"
 
 namespace grk
@@ -65,6 +64,15 @@ namespace grk
 static constexpr uint32_t kHintBracketHalfWidth = 512;
 static constexpr uint32_t kSlopeBuckets = USHRT_MAX + 1;
 static constexpr uint32_t kMaxMeasurements = 12;
+static constexpr uint8_t kNoPassesApplied = UINT8_MAX;
+
+struct TruncationPoint
+{
+  double distortion;
+  uint16_t slope;
+  uint16_t bytes;
+  uint8_t passes;
+};
 
 uint16_t TileProcessorCompress::getSlopeThreshold(void) const
 {
@@ -434,7 +442,6 @@ bool TileProcessorCompress::pcrdBisectFeasible(uint32_t* allPacketBytes, bool di
     tile_->distortion_ = tileDistortion;
   }
 
-  // Build flat codeblock vector for parallel makeLayer
   std::vector<t1::CodeblockCompress*> flatCodeblocks;
   std::vector<uint16_t> blockComponent;
   for(uint16_t compno = 0; compno < tile_->numcomps_; compno++)
@@ -459,94 +466,66 @@ bool TileProcessorCompress::pcrdBisectFeasible(uint32_t* allPacketBytes, bool di
   }
 
   const size_t numBlocks = flatCodeblocks.size();
-  const size_t numWorkers = TFSingleton::num_threads();
-  const bool useParallel = numBlocks >= 256 && numWorkers > 1;
 
-  auto runMakeLayerFeasible = [&](uint16_t layno, uint16_t thresh, bool finalAttempt) -> bool {
-    if(!useParallel)
-      return makeLayerFeasible(layno, thresh, finalAttempt);
-
-    std::atomic<double> totalDistortion{0.0};
-    std::atomic<bool> allocationChanged{false};
-    std::atomic<size_t> blockIdx{0};
-
-    tf::Taskflow taskflow;
-    for(size_t w = 0; w < numWorkers; w++)
+  static thread_local std::vector<TruncationPoint> truncationPoints;
+  static thread_local std::vector<uint32_t> firstTruncationPoint;
+  static thread_local std::vector<uint8_t> appliedPasses;
+  auto collectTruncationPoints = [&]() {
+    truncationPoints.clear();
+    firstTruncationPoint.clear();
+    for(auto cblk : flatCodeblocks)
     {
-      taskflow.emplace([&]() {
-        double localDistortion = 0.0;
-        bool localChanged = false;
-        while(true)
-        {
-          auto i = blockIdx.fetch_add(1, std::memory_order_relaxed);
-          if(i >= numBlocks)
-            break;
-          auto cblk = flatCodeblocks[i];
-          auto layer = cblk->getLayer(layno);
-          uint8_t cumulative_included_passes_in_block;
-
-          if(layno == 0)
-            cblk->setNumPassesInPreviousLayers(0);
-
-          cumulative_included_passes_in_block = cblk->getNumPassesInPreviousLayers();
-
-          for(auto passno = cblk->getNumPassesInPreviousLayers(); passno < cblk->getNumPasses();
-              passno++)
-          {
-            auto pass = cblk->getPass(passno);
-            if(pass->slope_)
-            {
-              if(pass->slope_ <= thresh)
-                break;
-              cumulative_included_passes_in_block = passno + 1;
-            }
-          }
-
-          layer->totalPasses_ =
-              cumulative_included_passes_in_block - cblk->getNumPassesInPreviousLayers();
-          if(!layer->totalPasses_)
-          {
-            layer->distortion = 0;
-            continue;
-          }
-
-          localChanged = true;
-          if(cblk->getNumPassesInPreviousLayers() == 0)
-          {
-            layer->len = cblk->getPass(cumulative_included_passes_in_block - 1)->rate_;
-            layer->data = cblk->getCompressedBytes();
-            layer->distortion =
-                cblk->getPass(cumulative_included_passes_in_block - 1)->distortiondec_;
-          }
-          else
-          {
-            layer->len = cblk->getPass(cumulative_included_passes_in_block - 1)->rate_ -
-                         cblk->getPass(cblk->getNumPassesInPreviousLayers() - 1)->rate_;
-            layer->data = cblk->getCompressedBytes() +
-                          cblk->getPass(cblk->getNumPassesInPreviousLayers() - 1)->rate_;
-            layer->distortion =
-                cblk->getPass(cumulative_included_passes_in_block - 1)->distortiondec_ -
-                cblk->getPass(cblk->getNumPassesInPreviousLayers() - 1)->distortiondec_;
-          }
-          localDistortion += layer->distortion;
-          if(finalAttempt)
-            cblk->setNumPassesInPreviousLayers(cumulative_included_passes_in_block);
-        }
-        if(localDistortion != 0.0)
-          totalDistortion.fetch_add(localDistortion, std::memory_order_relaxed);
-        if(localChanged)
-          allocationChanged.store(true, std::memory_order_relaxed);
-      });
+      firstTruncationPoint.push_back((uint32_t)truncationPoints.size());
+      uint8_t previousPasses = cblk->getNumPassesInPreviousLayers();
+      uint16_t previousRate = previousPasses ? cblk->getPass(previousPasses - 1)->rate_ : 0;
+      double previousDistortion =
+          previousPasses ? cblk->getPass(previousPasses - 1)->distortiondec_ : 0;
+      uint16_t lowestSlope = USHRT_MAX;
+      for(uint8_t passno = previousPasses; passno < cblk->getNumPasses(); ++passno)
+      {
+        auto pass = cblk->getPass(passno);
+        if(!pass->slope_)
+          continue;
+        lowestSlope = std::min(lowestSlope, pass->slope_);
+        truncationPoints.push_back({pass->distortiondec_ - previousDistortion, lowestSlope,
+                                    (uint16_t)(pass->rate_ - previousRate),
+                                    (uint8_t)(passno + 1 - previousPasses)});
+      }
     }
-
-    auto& executor = TFSingleton::get();
-    if(executor.this_worker_id() >= 0)
-      executor.corun(taskflow);
-    else
-      executor.run(taskflow).wait();
-
-    tile_->setLayerDistortion(layno, totalDistortion.load(std::memory_order_relaxed));
-    return allocationChanged.load(std::memory_order_relaxed);
+    firstTruncationPoint.push_back((uint32_t)truncationPoints.size());
+    appliedPasses.assign(numBlocks, kNoPassesApplied);
+  };
+  auto applyThreshold = [&](uint16_t layno, uint16_t thresh, bool finalAttempt) {
+    double layerDistortion = 0;
+    for(size_t i = 0; i < numBlocks; ++i)
+    {
+      TruncationPoint included = {};
+      for(auto point = firstTruncationPoint[i]; point < firstTruncationPoint[i + 1]; ++point)
+      {
+        if(truncationPoints[point].slope <= thresh)
+          break;
+        included = truncationPoints[point];
+      }
+      layerDistortion += included.distortion;
+      auto cblk = flatCodeblocks[i];
+      if(included.passes != appliedPasses[i])
+      {
+        appliedPasses[i] = included.passes;
+        auto layer = cblk->getLayer(layno);
+        layer->totalPasses_ = included.passes;
+        layer->distortion = included.distortion;
+        if(included.passes)
+        {
+          uint8_t previousPasses = cblk->getNumPassesInPreviousLayers();
+          layer->len = included.bytes;
+          layer->data = cblk->getCompressedBytes() +
+                        (previousPasses ? cblk->getPass(previousPasses - 1)->rate_ : 0);
+        }
+      }
+      if(finalAttempt && included.passes)
+        cblk->setNumPassesInPreviousLayers(cblk->getNumPassesInPreviousLayers() + included.passes);
+    }
+    tile_->setLayerDistortion(layno, layerDistortion);
   };
 
   uint32_t max_slope = USHRT_MAX;
@@ -573,6 +552,7 @@ bool TileProcessorCompress::pcrdBisectFeasible(uint32_t* allPacketBytes, bool di
     }
     if(layerNeedsRateControl(layno))
     {
+      collectTruncationPoints();
       double distortionTarget =
           tile_->distortion_ - ((K * maxSE) / pow(10.0, tcp->distortion_[layno] / 10.0));
       uint32_t lowerBound = min_slope;
@@ -591,21 +571,14 @@ bool TileProcessorCompress::pcrdBisectFeasible(uint32_t* allPacketBytes, bool di
         passesAbove.assign(kSlopeBuckets + 1, 0);
         for(size_t i = 0; i < numBlocks; ++i)
         {
-          auto cblk = flatCodeblocks[i];
           auto bytesAbove = bodyBytesAbove.data() + (size_t)blockComponent[i] * (kSlopeBuckets + 1);
-          uint8_t base = layno == 0 ? 0 : cblk->getNumPassesInPreviousLayers();
-          uint32_t previousRate = base ? cblk->getPass(base - 1)->rate_ : 0;
-          uint32_t effectiveSlope = USHRT_MAX;
-          for(uint8_t passno = base; passno < cblk->getNumPasses(); ++passno)
+          uint16_t bytesBefore = 0;
+          for(auto point = firstTruncationPoint[i]; point < firstTruncationPoint[i + 1]; ++point)
           {
-            auto pass = cblk->getPass(passno);
-            if(!pass->slope_)
-              continue;
-            // makeLayerFeasible stops at the first hull pass at or under the threshold
-            effectiveSlope = std::min<uint32_t>(effectiveSlope, pass->slope_);
-            bytesAbove[effectiveSlope] += pass->rate_ - previousRate;
-            passesAbove[effectiveSlope]++;
-            previousRate = pass->rate_;
+            const auto& truncation = truncationPoints[point];
+            bytesAbove[truncation.slope] += truncation.bytes - bytesBefore;
+            passesAbove[truncation.slope]++;
+            bytesBefore = truncation.bytes;
           }
         }
         for(uint32_t slope = kSlopeBuckets; slope-- > 0;)
@@ -662,7 +635,7 @@ bool TileProcessorCompress::pcrdBisectFeasible(uint32_t* allPacketBytes, bool di
       };
       // without a budget a count over the cap comes back whole
       auto measure = [&](uint32_t thresh, uint64_t& totalBytes) -> bool {
-        runMakeLayerFeasible(layno, (uint16_t)thresh, false);
+        applyThreshold(layno, (uint16_t)thresh, false);
         uint32_t packetBytes = 0;
         std::fill(tilePartBytes.begin(), tilePartBytes.end(), 0);
         bool ok = t2.compressPacketsSimulate(tileIndex_, (uint16_t)(layno + 1U), &packetBytes,
@@ -715,7 +688,7 @@ bool TileProcessorCompress::pcrdBisectFeasible(uint32_t* allPacketBytes, bool di
             uint32_t thresh = (searchLower + searchUpper) >> 1;
             if(prevthresh != 0 && prevthresh == thresh)
               break;
-            runMakeLayerFeasible(layno, (uint16_t)thresh, false);
+            applyThreshold(layno, (uint16_t)thresh, false);
             prevthresh = thresh;
             double distoachieved =
                 layno == 0 ? tile_->getLayerDistortion(0)
@@ -862,11 +835,14 @@ bool TileProcessorCompress::pcrdBisectFeasible(uint32_t* allPacketBytes, bool di
             tileIndex_, (uint16_t)(layno + 1U), allPacketBytes, maxLayerLength,
             newTilePartProgressionPosition_, nullptr, false, false);
         if(!tookEveryPass)
+        {
           for(size_t i = 0; i < numBlocks; ++i)
             flatCodeblocks[i]->setNumPassesInPreviousLayers(passesBefore[i]);
+          appliedPasses.assign(numBlocks, kNoPassesApplied);
+        }
       }
       if(!tookEveryPass)
-        runMakeLayerFeasible(layno, (uint16_t)goodthresh, true);
+        applyThreshold(layno, (uint16_t)goodthresh, true);
       finalLayoutMeasured = !tookEveryPass && lastMeasuredFits && lastMeasuredThresh == goodthresh;
       // a layer that took every pass had no binding budget
       slopeThreshold_ = tookEveryPass ? 0 : (uint16_t)goodthresh;
