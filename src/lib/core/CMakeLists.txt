@@ -128,7 +128,6 @@ set(GROK_LIBRARY_SRCS
   ${CMAKE_CURRENT_SOURCE_DIR}/t2/T2Compress.cpp
   ${CMAKE_CURRENT_SOURCE_DIR}/t2/T2Decompress.cpp
   ${CMAKE_CURRENT_SOURCE_DIR}/t2/RateControl.cpp
-  ${CMAKE_CURRENT_SOURCE_DIR}/t2/RateInfo.cpp
   ${CMAKE_CURRENT_SOURCE_DIR}/t2/PacketIter.cpp
   ${CMAKE_CURRENT_SOURCE_DIR}/t2/PacketParser.cpp
   ${CMAKE_CURRENT_SOURCE_DIR}/t2/PacketCache.cpp

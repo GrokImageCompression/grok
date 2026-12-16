@@ -54,7 +54,6 @@ struct ITileProcessorCompress;
 #include "T2Compress.h"
 #include "plugin_bridge.h"
 #include "RateControl.h"
-#include "RateInfo.h"
 #include "CompressScheduler.h"
 #include "TileProcessorCompress.h"
 
@@ -385,120 +384,94 @@ bool TileProcessorCompress::pcrdBisectFeasible(uint32_t* allPacketBytes, bool di
                                       packetLengthCache_->getMarkers(), true, false);
   }
 
-  // Use pre-computed stats from T1 encoding when available (no plugin override)
-  auto compressScheduler = dynamic_cast<CompressScheduler*>(scheduler_);
-  uint32_t min_slope;
-  if(compressScheduler && !(state & GRK_PLUGIN_STATE_PRE_TR1))
-  {
-    auto& stats = compressScheduler->getRateControlStats();
-    min_slope = stats.minimumSlope_.load(std::memory_order_relaxed);
-    for(uint16_t compno = 0; compno < tile_->numcomps_; compno++)
-    {
-      uint64_t numpix = stats.numpixByComponent_[compno].load(std::memory_order_relaxed);
-      maxSE += (double)(((uint64_t)1 << headerImage_->comps[compno].prec) - 1) *
-               (double)(((uint64_t)1 << headerImage_->comps[compno].prec) - 1) * (double)numpix;
-    }
-  }
-  else
-  {
-    // Fallback: serial traversal (plugin path or no scheduler)
-    RateInfo rateInfo;
-    double tileDistortion = 0;
-    for(uint16_t compno = 0; compno < tile_->numcomps_; compno++)
-    {
-      auto tilec = &tile_->comps_[compno];
-      uint64_t numpix = 0;
-      for(uint8_t resno = 0; resno < tilec->num_resolutions_; resno++)
-      {
-        auto res = &tilec->resolutions_[resno];
-        for(uint8_t bandIndex = 0; bandIndex < res->numBands_; bandIndex++)
-        {
-          auto band = &res->band[bandIndex];
-          for(auto prc : band->precincts_)
-          {
-            auto precinctIndex = prc->precinctIndex_;
-            for(uint32_t cblkno = 0; cblkno < prc->getNumCblks(); cblkno++)
-            {
-              auto cblk = prc->getCompressBlock(cblkno);
-              uint32_t num_pix = (uint32_t)cblk->area();
-              if(!(state & GRK_PLUGIN_STATE_PRE_TR1))
-              {
-                compress_synch_with_plugin(this, compno, resno, bandIndex, precinctIndex, cblkno,
-                                           band, cblk, &num_pix);
-              }
-
-              RateControl::convexHull(cblk->getPass(0), cblk->getNumPasses());
-              rateInfo.synch(cblk);
-              if(cblk->getNumPasses())
-                tileDistortion += cblk->getLastPass()->distortiondec_;
-              numpix += num_pix;
-            } /* cbklno */
-          } /* precinctIndex */
-        } /* bandIndex */
-      } /* resno */
-
-      maxSE += (double)(((uint64_t)1 << headerImage_->comps[compno].prec) - 1) *
-               (double)(((uint64_t)1 << headerImage_->comps[compno].prec) - 1) * (double)numpix;
-    } /* compno */
-    min_slope = rateInfo.getMinimumThresh();
-    // the scheduler sums the block distortions only when T1 runs on the CPU
-    tile_->distortion_ = tileDistortion;
-  }
-
   std::vector<t1::CodeblockCompress*> flatCodeblocks;
   std::vector<uint16_t> blockComponent;
   std::vector<PrecinctCompress*> blockPrecinct;
+  static thread_local std::vector<TruncationPoint> truncationPoints;
+  static thread_local std::vector<uint32_t> firstTruncationPoint;
+  static thread_local std::vector<uint8_t> appliedPasses;
+  truncationPoints.clear();
+  firstTruncationPoint.clear();
+  auto appendTruncationPoints = [&](t1::CodeblockCompress* cblk) {
+    firstTruncationPoint.push_back((uint32_t)truncationPoints.size());
+    uint8_t previousPasses = cblk->getNumPassesInPreviousLayers();
+    uint16_t previousRate = previousPasses ? cblk->getPass(previousPasses - 1)->rate_ : 0;
+    double previousDistortion =
+        previousPasses ? cblk->getPass(previousPasses - 1)->distortiondec_ : 0;
+    uint16_t lowestSlope = USHRT_MAX;
+    for(uint8_t passno = previousPasses; passno < cblk->getNumPasses(); ++passno)
+    {
+      auto pass = cblk->getPass(passno);
+      if(!pass->slope_)
+        continue;
+      lowestSlope = std::min(lowestSlope, pass->slope_);
+      truncationPoints.push_back({pass->distortiondec_ - previousDistortion, lowestSlope,
+                                  (uint16_t)(pass->rate_ - previousRate),
+                                  (uint8_t)(passno + 1 - previousPasses)});
+    }
+  };
+
+  // Use pre-computed stats from T1 encoding when available (no plugin override)
+  auto compressScheduler = dynamic_cast<CompressScheduler*>(scheduler_);
+  const bool syncPluginPasses = !(state & GRK_PLUGIN_STATE_PRE_TR1);
+  const bool statsFromScheduler = compressScheduler && syncPluginPasses;
+  double tileDistortion = 0;
   for(uint16_t compno = 0; compno < tile_->numcomps_; compno++)
   {
-    auto tilec = tile_->comps_ + compno;
+    auto tilec = &tile_->comps_[compno];
+    uint64_t numpix = 0;
     for(uint8_t resno = 0; resno < tilec->num_resolutions_; resno++)
     {
-      auto res = tilec->resolutions_ + resno;
+      auto res = &tilec->resolutions_[resno];
       for(uint8_t bandIndex = 0; bandIndex < res->numBands_; bandIndex++)
       {
-        auto band = res->band + bandIndex;
+        auto band = &res->band[bandIndex];
         for(auto prc : band->precincts_)
         {
           for(uint32_t cblkno = 0; cblkno < prc->getNumCblks(); cblkno++)
           {
-            flatCodeblocks.push_back(prc->getCompressBlock(cblkno));
+            auto cblk = prc->getCompressBlock(cblkno);
+            if(!statsFromScheduler)
+            {
+              uint32_t num_pix = (uint32_t)cblk->area();
+              if(syncPluginPasses)
+                compress_synch_with_plugin(this, compno, resno, bandIndex, prc->precinctIndex_,
+                                           cblkno, band, cblk, &num_pix);
+              RateControl::convexHull(cblk->getPass(0), cblk->getNumPasses());
+              if(cblk->getNumPasses())
+                tileDistortion += cblk->getLastPass()->distortiondec_;
+              numpix += num_pix;
+            }
+            flatCodeblocks.push_back(cblk);
             blockComponent.push_back(compno);
             blockPrecinct.push_back(static_cast<PrecinctCompress*>(prc));
+            appendTruncationPoints(cblk);
           }
         }
       }
     }
+    if(statsFromScheduler)
+      numpix = compressScheduler->getRateControlStats().numpixByComponent_[compno].load(
+          std::memory_order_relaxed);
+
+    maxSE += (double)(((uint64_t)1 << headerImage_->comps[compno].prec) - 1) *
+             (double)(((uint64_t)1 << headerImage_->comps[compno].prec) - 1) * (double)numpix;
   }
+  firstTruncationPoint.push_back((uint32_t)truncationPoints.size());
+  // the scheduler sums the block distortions only when T1 runs on the CPU
+  if(!statsFromScheduler)
+    tile_->distortion_ = tileDistortion;
+  uint32_t min_slope = USHRT_MAX;
+  for(const auto& point : truncationPoints)
+    min_slope = std::min<uint32_t>(min_slope, point.slope);
 
   const size_t numBlocks = flatCodeblocks.size();
-
-  static thread_local std::vector<TruncationPoint> truncationPoints;
-  static thread_local std::vector<uint32_t> firstTruncationPoint;
-  static thread_local std::vector<uint8_t> appliedPasses;
   auto collectTruncationPoints = [&]() {
     truncationPoints.clear();
     firstTruncationPoint.clear();
     for(auto cblk : flatCodeblocks)
-    {
-      firstTruncationPoint.push_back((uint32_t)truncationPoints.size());
-      uint8_t previousPasses = cblk->getNumPassesInPreviousLayers();
-      uint16_t previousRate = previousPasses ? cblk->getPass(previousPasses - 1)->rate_ : 0;
-      double previousDistortion =
-          previousPasses ? cblk->getPass(previousPasses - 1)->distortiondec_ : 0;
-      uint16_t lowestSlope = USHRT_MAX;
-      for(uint8_t passno = previousPasses; passno < cblk->getNumPasses(); ++passno)
-      {
-        auto pass = cblk->getPass(passno);
-        if(!pass->slope_)
-          continue;
-        lowestSlope = std::min(lowestSlope, pass->slope_);
-        truncationPoints.push_back({pass->distortiondec_ - previousDistortion, lowestSlope,
-                                    (uint16_t)(pass->rate_ - previousRate),
-                                    (uint8_t)(passno + 1 - previousPasses)});
-      }
-    }
+      appendTruncationPoints(cblk);
     firstTruncationPoint.push_back((uint32_t)truncationPoints.size());
-    appliedPasses.assign(numBlocks, kNoPassesApplied);
   };
   auto applyThreshold = [&](uint16_t layno, uint16_t thresh, bool finalAttempt) {
     double layerDistortion = 0;
@@ -558,7 +531,9 @@ bool TileProcessorCompress::pcrdBisectFeasible(uint32_t* allPacketBytes, bool di
     }
     if(layerNeedsRateControl(layno))
     {
-      collectTruncationPoints();
+      if(layno > 0)
+        collectTruncationPoints();
+      appliedPasses.assign(numBlocks, kNoPassesApplied);
       double distortionTarget =
           tile_->distortion_ - ((K * maxSE) / pow(10.0, tcp->distortion_[layno] / 10.0));
       uint32_t lowerBound = min_slope;

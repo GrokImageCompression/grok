@@ -15,6 +15,8 @@
  *
  */
 
+#include <hwy/cache_control.h>
+
 #include "CodeStreamLimits.h"
 #include "TileWindow.h"
 #include "Quantizer.h"
@@ -110,6 +112,9 @@ bool tile_equals(grk_plugin_tile* plugin_tile, const Tile* tilePtr)
   return true;
 }
 
+constexpr uint32_t kBlocksToPrefetch = 3;
+constexpr size_t kLinesToPrefetch = 8;
+constexpr size_t kCacheLineBytes = 64;
 void compress_synch_with_plugin(ITileProcessorCompress* tileProcessor, uint16_t compno,
                                 uint8_t resno, uint8_t bandIndex, uint64_t precinctIndex,
                                 uint32_t cblkno, Subband* band, t1::CodeblockCompress* cblk,
@@ -121,6 +126,12 @@ void compress_synch_with_plugin(ITileProcessorCompress* tileProcessor, uint16_t 
     auto plugin_band = pluginTile->tile_components[compno]->resolutions[resno]->band[bandIndex];
     auto precinct = plugin_band->precincts[precinctIndex];
     auto plugin_cblk = precinct->blocks[cblkno];
+    if(cblkno + kBlocksToPrefetch < precinct->num_blocks)
+    {
+      auto passes = (const uint8_t*)precinct->blocks[cblkno + kBlocksToPrefetch]->passes;
+      for(size_t line = 0; line < kLinesToPrefetch; ++line)
+        hwy::Prefetch(passes + line * kCacheLineBytes);
+    }
     uint32_t state = grk_plugin_get_debug_state();
     bool debugPlugin = state & GRK_PLUGIN_STATE_DEBUG;
 

@@ -90,7 +90,8 @@ private:
                               uint32_t len, PLMarker* markers, PacketHeaderStore* headerStore,
                               bool debug);
 
-  bool compressHeader(t1_t2::BitIO* bio, Resolution* res, uint16_t layno, uint64_t precinctIndex);
+  bool compressHeader(t1_t2::BitIO* bio, Resolution* res, uint16_t layno, uint64_t precinctIndex,
+                      bool passesTerminate);
 };
 
 } // namespace grk

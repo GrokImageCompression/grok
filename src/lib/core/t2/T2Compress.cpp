@@ -152,6 +152,10 @@ bool T2Compress::compressPacketsSimulate(uint16_t tile_no, uint16_t max_layers,
 
   return true;
 }
+static bool passesTerminate(const TileCodingParams* tcp, uint16_t compno)
+{
+  return tcp->tccps_[compno].cblkStyle_ & (GRK_CBLKSTY_LAZY | GRK_CBLKSTY_TERMALL);
+}
 static bool packetHeaderIsStored(Resolution* res, uint64_t precinctIndex)
 {
   return std::all_of(res->band, res->band + res->numBands_, [precinctIndex](const Subband& band) {
@@ -209,7 +213,7 @@ bool T2Compress::compressPacketSimulate(TileCodingParams* tcp, PacketIter* pi,
   {
     headerStore->beginHeader(layno, compno, resno, precinctIndex);
     t1_t2::BitIO bio(headerStore, true);
-    if(!compressHeader(&bio, res, layno, precinctIndex))
+    if(!compressHeader(&bio, res, layno, precinctIndex, passesTerminate(tcp, compno)))
       return false;
     headerBytes = headerStore->endHeader();
     if(headerBytes > max_bytes_available)
@@ -218,7 +222,7 @@ bool T2Compress::compressPacketSimulate(TileCodingParams* tcp, PacketIter* pi,
   else
   {
     t1_t2::BitIO bio(nullptr, max_bytes_available, true);
-    if(!compressHeader(&bio, res, layno, precinctIndex))
+    if(!compressHeader(&bio, res, layno, precinctIndex, passesTerminate(tcp, compno)))
       return false;
     headerBytes = bio.numBytes();
   }
@@ -309,7 +313,7 @@ bool T2Compress::compressPackets(uint16_t tile_no, uint16_t max_layers, IStream*
   return true;
 }
 bool T2Compress::compressHeader(t1_t2::BitIO* bio, Resolution* res, uint16_t layno,
-                                uint64_t precinctIndex)
+                                uint64_t precinctIndex, bool passesTerminate)
 {
   if(layno == 0)
   {
@@ -375,8 +379,6 @@ bool T2Compress::compressHeader(t1_t2::BitIO* bio, Resolution* res, uint16_t lay
       auto cblk = prc->getCompressBlock(cblkno);
       auto layer = cblk->getLayer(layno);
       uint8_t increment = 0;
-      uint32_t nump = 0;
-      uint32_t len = 0;
 
       /* cblk inclusion bits */
       if(!cblk->getNumPassesInLayer(0))
@@ -402,45 +404,43 @@ bool T2Compress::compressHeader(t1_t2::BitIO* bio, Resolution* res, uint16_t lay
       /* number of coding passes included */
       if(!bio->putnumpasses(layer->totalPasses_))
         return false;
-      uint32_t nb_passes = cblk->getNumPassesInLayer(0) + layer->totalPasses_;
-      auto pass = cblk->getPass(cblk->getNumPassesInLayer(0));
+      auto firstPass = cblk->getPass(cblk->getNumPassesInLayer(0));
+      auto visitSegments = [&](auto visit) {
+        if(!passesTerminate)
+          return visit((uint32_t)layer->len, (uint32_t)layer->totalPasses_);
+        uint32_t nump = 0;
+        uint32_t len = 0;
+        for(uint32_t passno = 0; passno < layer->totalPasses_; ++passno)
+        {
+          ++nump;
+          len += firstPass[passno].len_;
+          if(firstPass[passno].term_ || passno == layer->totalPasses_ - 1U)
+          {
+            if(!visit(len, nump))
+              return false;
+            len = 0;
+            nump = 0;
+          }
+        }
+        return true;
+      };
 
       /* computation of the increase of the length indicator and insertion in the header */
-      for(uint32_t passno = cblk->getNumPassesInLayer(0); passno < nb_passes; ++passno)
-      {
-        ++nump;
-        len += pass->len_;
-
-        if(pass->term_ || passno == nb_passes - 1)
-        {
-          increment = (uint8_t)std::max<int8_t>(
-              (int8_t)increment,
-              int8_t(floorlog2(len) + 1 - (cblk->numlenbits() + floorlog2(nump))));
-          len = 0;
-          nump = 0;
-        }
-        ++pass;
-      }
+      visitSegments([&](uint32_t len, uint32_t nump) {
+        increment = (uint8_t)std::max<int8_t>(
+            (int8_t)increment, int8_t(floorlog2(len) + 1 - (cblk->numlenbits() + floorlog2(nump))));
+        return true;
+      });
       if(!bio->putcommacode(increment))
         return false;
       /* computation of the new Length indicator */
       cblk->setNumLenBits(cblk->numlenbits() + increment);
 
-      pass = cblk->getPass(cblk->getNumPassesInLayer(0));
       /* insertion of the codeword segment length */
-      for(uint32_t passno = cblk->getNumPassesInLayer(0); passno < nb_passes; ++passno)
-      {
-        nump++;
-        len += pass->len_;
-        if(pass->term_ || passno == nb_passes - 1)
-        {
-          if(!bio->write(len, cblk->numlenbits() + floorlog2(nump)))
-            return false;
-          len = 0;
-          nump = 0;
-        }
-        ++pass;
-      }
+      if(!visitSegments([&](uint32_t len, uint32_t nump) {
+           return bio->write(len, cblk->numlenbits() + floorlog2(nump));
+         }))
+        return false;
     }
   }
   if(!bio->flush())
@@ -504,7 +504,7 @@ bool T2Compress::compressPacket(TileCodingParams* tcp, PacketIter* pi, IStream* 
   else
   {
     t1_t2::BitIO bio(stream, true);
-    if(!compressHeader(&bio, res, layno, precinctIndex))
+    if(!compressHeader(&bio, res, layno, precinctIndex, passesTerminate(tcp, compno)))
       return false;
   }
 
