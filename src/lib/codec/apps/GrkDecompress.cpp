@@ -1777,6 +1777,17 @@ int GrkDecompress::shmBatchDecompress(DecompressInitParams* initParams)
         failFrame(clientFrameId, compressedFrameId);
         return;
       }
+      bool hasBatchShape = image->numcomps >= imgSpp;
+      for(uint32_t c = 0; hasBatchShape && c < imgSpp; ++c)
+        hasBatchShape = image->comps[c].w == imgWidth && image->comps[c].h == imgHeight;
+      if(!hasBatchShape)
+      {
+        spdlog::error("shmBatchDecompress: frame {} does not match the batch's {}x{}x{}",
+                      clientFrameId, imgWidth, imgHeight, imgSpp);
+        grk_object_unref(codec);
+        failFrame(clientFrameId, compressedFrameId);
+        return;
+      }
 
       // done reading compressed buffer — release it back to client
       messenger_->send(GRK_MSGR_BATCH_PROCESSSED_COMPRESSED, compressedFrameId);

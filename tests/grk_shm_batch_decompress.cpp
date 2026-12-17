@@ -60,6 +60,8 @@ static const uint32_t TEST_HEIGHT = 64;
 static const uint32_t TEST_SAMPLES = 3;
 static const uint32_t TEST_DEPTH = 12;
 static const size_t TEST_NUM_FRAMES = 4;
+static const size_t NUM_WRONG_SHAPE_FRAMES = 2;
+static const size_t NUM_SUBMITTED_FRAMES = TEST_NUM_FRAMES + NUM_WRONG_SHAPE_FRAMES;
 
 // stored compressed frame
 struct CompressedFrame
@@ -77,37 +79,39 @@ static void fillTestPattern(uint16_t* dst, size_t frameIndex)
 }
 
 // compress a test frame in-process, return the J2K codestream
-static bool compressFrame(size_t frameIndex, CompressedFrame& out)
+static bool compressFrame(size_t frameIndex, uint32_t width, uint32_t numComponents,
+                          CompressedFrame& out)
 {
   grk_image_comp cmptparms[TEST_SAMPLES];
-  for(uint32_t c = 0; c < TEST_SAMPLES; c++)
+  for(uint32_t c = 0; c < numComponents; c++)
   {
     memset(&cmptparms[c], 0, sizeof(grk_image_comp));
     cmptparms[c].dx = 1;
     cmptparms[c].dy = 1;
-    cmptparms[c].w = TEST_WIDTH;
+    cmptparms[c].w = width;
     cmptparms[c].h = TEST_HEIGHT;
     cmptparms[c].prec = (uint8_t)TEST_DEPTH;
     cmptparms[c].sgnd = false;
   }
-  grk_image* image = grk_image_new((uint16_t)TEST_SAMPLES, cmptparms, GRK_CLRSPC_SRGB, true);
+  grk_image* image = grk_image_new((uint16_t)numComponents, cmptparms,
+                                   numComponents >= 3 ? GRK_CLRSPC_SRGB : GRK_CLRSPC_GRAY, true);
   if(!image)
     return false;
 
   image->x0 = 0;
   image->y0 = 0;
-  image->x1 = TEST_WIDTH;
+  image->x1 = width;
   image->y1 = TEST_HEIGHT;
 
   // fill with test pattern (same as the SHM test pattern)
   for(uint32_t y = 0; y < TEST_HEIGHT; y++)
   {
-    for(uint32_t x = 0; x < TEST_WIDTH; x++)
+    for(uint32_t x = 0; x < width; x++)
     {
-      for(uint32_t c = 0; c < TEST_SAMPLES; c++)
+      for(uint32_t c = 0; c < numComponents; c++)
       {
         size_t srcIdx = (y * TEST_WIDTH + x) * TEST_SAMPLES + c;
-        ((int32_t*)image->comps[c].data)[y * TEST_WIDTH + x] =
+        ((int32_t*)image->comps[c].data)[y * image->comps[c].stride + x] =
             (int32_t)((frameIndex * 100 + srcIdx) & 0x0FFF);
       }
     }
@@ -119,7 +123,7 @@ static bool compressFrame(size_t frameIndex, CompressedFrame& out)
   grk_cparameters params{};
   grk_compress_set_default_params(&params);
   params.cod_format = GRK_FMT_J2K;
-  params.mct = (TEST_SAMPLES >= 3) ? 1 : 0;
+  params.mct = (numComponents >= 3) ? 1 : 0;
 
   grk_stream_params sp{};
   sp.buf = buf.data();
@@ -157,16 +161,24 @@ int main(int argc, char** argv)
   grk_initialize(nullptr, 0, nullptr);
 
   // Phase 1: compress test frames in-process
-  std::vector<CompressedFrame> compressedFrames(TEST_NUM_FRAMES);
+  std::vector<CompressedFrame> compressedFrames(NUM_SUBMITTED_FRAMES);
   for(size_t i = 0; i < TEST_NUM_FRAMES; i++)
   {
-    if(!compressFrame(i, compressedFrames[i]))
+    if(!compressFrame(i, TEST_WIDTH, TEST_SAMPLES, compressedFrames[i]))
     {
       fprintf(stderr, "Failed to compress frame %zu\n", i);
       grk_deinitialize();
       return 1;
     }
     fprintf(stdout, "  Compressed frame %zu: %zu bytes\n", i, compressedFrames[i].data.size());
+  }
+  if(!compressFrame(TEST_NUM_FRAMES, TEST_WIDTH / 2, TEST_SAMPLES,
+                    compressedFrames[TEST_NUM_FRAMES]) ||
+     !compressFrame(TEST_NUM_FRAMES + 1, TEST_WIDTH, 1, compressedFrames[TEST_NUM_FRAMES + 1]))
+  {
+    fprintf(stderr, "Failed to compress the wrong shape frames\n");
+    grk_deinitialize();
+    return 1;
   }
 
   // Phase 2: send compressed frames via SHM to grk_decompress, receive decompressed
@@ -196,7 +208,15 @@ int main(int argc, char** argv)
 
       auto* ptr = reinterpret_cast<uint16_t*>(messenger->getUncompressedFrame(uncompressedFrameId));
       size_t numSamples = (size_t)TEST_WIDTH * TEST_HEIGHT * TEST_SAMPLES;
-      if(!ptr || uncompressedLength != numSamples * sizeof(uint16_t))
+      if(clientFrameId >= TEST_NUM_FRAMES)
+      {
+        if(uncompressedLength)
+        {
+          getMessengerLogger()->error("Frame %d: wrong shape came back with data", clientFrameId);
+          allValid = false;
+        }
+      }
+      else if(!ptr || uncompressedLength != numSamples * sizeof(uint16_t))
       {
         getMessengerLogger()->error("Frame %d: null or %d byte uncompressed data", clientFrameId,
                                     uncompressedLength);
@@ -218,7 +238,7 @@ int main(int argc, char** argv)
       messenger->send(GRK_MSGR_BATCH_PROCESSED_UNCOMPRESSED, uncompressedFrameId);
 
       auto count = ++framesDecompressed;
-      if(count == (int)TEST_NUM_FRAMES)
+      if(count == (int)NUM_SUBMITTED_FRAMES)
         completeCondition.notify_one();
     }
   };
@@ -252,10 +272,10 @@ int main(int argc, char** argv)
     return 1;
   }
   getMessengerLogger()->info("Client initialized, submitting %d compressed frames",
-                             (int)TEST_NUM_FRAMES);
+                             (int)NUM_SUBMITTED_FRAMES);
 
   // submit compressed frames
-  for(size_t i = 0; i < TEST_NUM_FRAMES; ++i)
+  for(size_t i = 0; i < NUM_SUBMITTED_FRAMES; ++i)
   {
     BufferSrc src;
     if(!messenger->availableBuffers_.waitAndPop(src))
@@ -280,11 +300,11 @@ int main(int argc, char** argv)
   {
     std::unique_lock<std::mutex> lk(completeMutex);
     bool done = completeCondition.wait_for(
-        lk, 60s, [&] { return framesDecompressed >= (int)TEST_NUM_FRAMES; });
+        lk, 60s, [&] { return framesDecompressed >= (int)NUM_SUBMITTED_FRAMES; });
     if(!done)
     {
       getMessengerLogger()->error("Timeout waiting for decompressed frames (%d/%d)",
-                                  (int)framesDecompressed, (int)TEST_NUM_FRAMES);
+                                  (int)framesDecompressed, (int)NUM_SUBMITTED_FRAMES);
       delete messenger;
       grk_deinitialize();
       return 1;
@@ -292,7 +312,7 @@ int main(int argc, char** argv)
   }
 
   // send flush and shutdown
-  messenger->send(GRK_MSGR_BATCH_FLUSH, (uint32_t)TEST_NUM_FRAMES);
+  messenger->send(GRK_MSGR_BATCH_FLUSH, (uint32_t)NUM_SUBMITTED_FRAMES);
   messenger->send(GRK_MSGR_BATCH_SHUTDOWN);
 
   // wait for server process to exit
@@ -356,8 +376,8 @@ int main(int argc, char** argv)
 
   fprintf(stdout, "\n========================================\n");
   fprintf(stdout, "SHM batch decompress loopback test:\n");
-  fprintf(stdout, "  %d/%d frames decompressed via SHM\n", (int)framesDecompressed,
-          (int)TEST_NUM_FRAMES);
+  fprintf(stdout, "  %d/%d frames returned via SHM\n", (int)framesDecompressed,
+          (int)NUM_SUBMITTED_FRAMES);
   fprintf(stdout, "  %d/%d frames pixel-validated\n", validCount, (int)TEST_NUM_FRAMES);
   fprintf(stdout, "  Server process exited cleanly\n");
   fprintf(stdout, "PASS\n");
