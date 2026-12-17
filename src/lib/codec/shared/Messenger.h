@@ -79,7 +79,7 @@ Compress workflow:
      GRK_MSGR_BATCH_PROCESSED_UNCOMPRESSED, uncompressed_frame_id
   4. client receives compressed
      GRK_MSGR_BATCH_SUBMIT_COMPRESSED, client_frame_id, compressed_frame_id,
-     compressed_frame_length
+     compressed_frame_length, 0 when the frame failed
   5. client sends release of compressed
      GRK_MSGR_BATCH_PROCESSSED_COMPRESSED, compressed_frame_id
   6. client sends flush at end of batch
@@ -97,8 +97,11 @@ Decompress workflow:
   3. client receives release of compressed
      GRK_MSGR_BATCH_PROCESSSED_COMPRESSED, compressed_frame_id
   4. client receives decompressed
+     GRK_MSGR_BATCH_SUBMIT_UNCOMPRESSED, client_frame_id, uncompressed_frame_id,
+     uncompressed_frame_length, 0 when the frame failed
+  5. client sends release of uncompressed
      GRK_MSGR_BATCH_PROCESSED_UNCOMPRESSED, uncompressed_frame_id
-  5. client sends flush at end of batch
+  6. client sends flush at end of batch
      GRK_MSGR_BATCH_FLUSH, enqueued_frame_count
 
 */

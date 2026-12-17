@@ -1704,6 +1704,25 @@ int GrkDecompress::shmBatchDecompress(DecompressInitParams* initParams)
   std::mutex flushMutex;
   std::condition_variable flushCv;
 
+  auto finishFrame = [&](uint32_t clientFrameId, const BufferSrc& uncompressedSlot,
+                         size_t uncompressedLen) {
+    messenger_->send(GRK_MSGR_BATCH_SUBMIT_UNCOMPRESSED, clientFrameId, uncompressedSlot.frameId_,
+                     uncompressedLen);
+
+    uint32_t count = ++framesProcessed;
+    if(flushRequested.load() && count >= flushTarget.load())
+    {
+      std::lock_guard<std::mutex> lk(flushMutex);
+      flushCv.notify_all();
+    }
+  };
+  auto failFrame = [&](uint32_t clientFrameId, uint32_t compressedFrameId) {
+    messenger_->send(GRK_MSGR_BATCH_PROCESSSED_COMPRESSED, compressedFrameId);
+    BufferSrc emptySlot;
+    if(messenger_->availableBuffers_.waitAndPop(emptySlot))
+      finishFrame(clientFrameId, emptySlot, 0);
+  };
+
   auto processor = [&](std::string message) {
     Msg msg(message);
     auto msgTag = msg.next();
@@ -1717,6 +1736,7 @@ int GrkDecompress::shmBatchDecompress(DecompressInitParams* initParams)
       if(!compressedPtr || !compressedLength)
       {
         spdlog::error("shmBatchDecompress: null compressed frame {}", compressedFrameId);
+        failFrame(clientFrameId, compressedFrameId);
         return;
       }
 
@@ -1731,7 +1751,7 @@ int GrkDecompress::shmBatchDecompress(DecompressInitParams* initParams)
       if(!codec)
       {
         spdlog::error("shmBatchDecompress: grk_decompress_init failed for frame {}", clientFrameId);
-        messenger_->send(GRK_MSGR_BATCH_PROCESSSED_COMPRESSED, compressedFrameId);
+        failFrame(clientFrameId, compressedFrameId);
         return;
       }
       grk_header_info headerInfo{};
@@ -1739,14 +1759,14 @@ int GrkDecompress::shmBatchDecompress(DecompressInitParams* initParams)
       {
         spdlog::error("shmBatchDecompress: read_header failed for frame {}", clientFrameId);
         grk_object_unref(codec);
-        messenger_->send(GRK_MSGR_BATCH_PROCESSSED_COMPRESSED, compressedFrameId);
+        failFrame(clientFrameId, compressedFrameId);
         return;
       }
       if(!grk_decompress(codec, nullptr))
       {
         spdlog::error("shmBatchDecompress: decompress failed for frame {}", clientFrameId);
         grk_object_unref(codec);
-        messenger_->send(GRK_MSGR_BATCH_PROCESSSED_COMPRESSED, compressedFrameId);
+        failFrame(clientFrameId, compressedFrameId);
         return;
       }
       grk_image* image = grk_decompress_get_image(codec);
@@ -1754,7 +1774,7 @@ int GrkDecompress::shmBatchDecompress(DecompressInitParams* initParams)
       {
         spdlog::error("shmBatchDecompress: get_image returned null for frame {}", clientFrameId);
         grk_object_unref(codec);
-        messenger_->send(GRK_MSGR_BATCH_PROCESSSED_COMPRESSED, compressedFrameId);
+        failFrame(clientFrameId, compressedFrameId);
         return;
       }
 
@@ -1788,15 +1808,7 @@ int GrkDecompress::shmBatchDecompress(DecompressInitParams* initParams)
       }
       grk_object_unref(codec);
 
-      messenger_->send(GRK_MSGR_BATCH_SUBMIT_UNCOMPRESSED, clientFrameId,
-                       uncompressedSlot.frameId_);
-
-      uint32_t count = ++framesProcessed;
-      if(flushRequested.load() && count >= flushTarget.load())
-      {
-        std::lock_guard<std::mutex> lk(flushMutex);
-        flushCv.notify_all();
-      }
+      finishFrame(clientFrameId, uncompressedSlot, uncompressedFrameSize);
     }
     else if(msgTag == GRK_MSGR_BATCH_FLUSH)
     {

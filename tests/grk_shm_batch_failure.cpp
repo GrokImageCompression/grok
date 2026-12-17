@@ -27,18 +27,35 @@
 using namespace grk_plugin;
 using namespace std::chrono_literals;
 
+struct FailingBatch
+{
+  std::string arguments;
+  std::string submitTag;
+  std::string returnTag;
+  std::string releaseTag;
+};
+
+// grok encodes at most 16 bits, so every 40 bit frame fails
+static const FailingBatch failingCompress = {
+    " -G -2 -y GRK_MSGR_BATCH_IMAGE,64,64,64,3,40 -O j2k", GRK_MSGR_BATCH_SUBMIT_UNCOMPRESSED,
+    GRK_MSGR_BATCH_SUBMIT_COMPRESSED, GRK_MSGR_BATCH_PROCESSSED_COMPRESSED};
+static const FailingBatch failingDecompress = {
+    " -G -2 -y GRK_MSGR_BATCH_IMAGE,64,64,64,3,12", GRK_MSGR_BATCH_SUBMIT_COMPRESSED,
+    GRK_MSGR_BATCH_SUBMIT_UNCOMPRESSED, GRK_MSGR_BATCH_PROCESSED_UNCOMPRESSED};
+
 int main(int argc, char** argv)
 {
-  if(argc < 2)
+  if(argc < 3)
   {
-    fprintf(stderr, "Usage: %s <path-to-grk_compress>\n", argv[0]);
+    fprintf(stderr, "Usage: %s compress|decompress <path-to-grk_compress-or-grk_decompress>\n",
+            argv[0]);
     return 1;
   }
+  const auto& batch = std::string(argv[1]) == "compress" ? failingCompress : failingDecompress;
   setMessengerLogger(new MessengerLogger("[SHM-Client] "));
 
   const uint32_t numFrames = 4;
-  // grok encodes at most 16 bits, so every frame fails
-  const std::string failingImage = "GRK_MSGR_BATCH_IMAGE,64,64,64,3,40";
+  const uint32_t truncatedCodestreamLength = 8;
 
   std::mutex returnedMutex;
   std::condition_variable returnedCondition;
@@ -48,15 +65,15 @@ int main(int argc, char** argv)
 
   auto processor = [&](const std::string& message) {
     Msg msg(message);
-    if(msg.next() != GRK_MSGR_BATCH_SUBMIT_COMPRESSED)
+    if(msg.next() != batch.returnTag)
       return;
     msg.nextUint();
-    auto compressedFrameId = msg.nextUint();
-    auto compressedLength = msg.nextUint();
-    messenger->send(GRK_MSGR_BATCH_PROCESSSED_COMPRESSED, compressedFrameId);
+    auto returnedFrameId = msg.nextUint();
+    auto returnedLength = msg.nextUint();
+    messenger->send(batch.releaseTag, returnedFrameId);
     std::lock_guard<std::mutex> lock(returnedMutex);
     ++framesReturned;
-    if(compressedLength)
+    if(returnedLength)
       ++framesWithData;
     returnedCondition.notify_one();
   };
@@ -65,10 +82,9 @@ int main(int argc, char** argv)
                      grokToClientMessageBuf, grokSentSynch, clientReceiveReadySynch, processor,
                      std::thread::hardware_concurrency());
   messenger = new Messenger(init);
-  if(!messenger->launch(std::string(argv[1]) + " -G -2 -y " + failingImage + " -O j2k", "") ||
-     !messenger->waitForClientInit())
+  if(!messenger->launch(argv[2] + batch.arguments, "") || !messenger->waitForClientInit())
   {
-    fprintf(stderr, "FAIL: grk_compress did not start\n");
+    fprintf(stderr, "FAIL: %s did not start\n", argv[2]);
     delete messenger;
     return 1;
   }
@@ -82,7 +98,8 @@ int main(int argc, char** argv)
       delete messenger;
       return 1;
     }
-    messenger->send(GRK_MSGR_BATCH_SUBMIT_UNCOMPRESSED, i, source.frameId_);
+    // the compress server ignores the length
+    messenger->send(batch.submitTag, i, source.frameId_, truncatedCodestreamLength);
   }
 
   bool allReturned = false;

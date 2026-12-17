@@ -192,18 +192,20 @@ int main(int argc, char** argv)
     {
       auto clientFrameId = msg.nextUint();
       auto uncompressedFrameId = msg.nextUint();
+      auto uncompressedLength = msg.nextUint();
 
       auto* ptr = reinterpret_cast<uint16_t*>(messenger->getUncompressedFrame(uncompressedFrameId));
-      if(!ptr)
+      size_t numSamples = (size_t)TEST_WIDTH * TEST_HEIGHT * TEST_SAMPLES;
+      if(!ptr || uncompressedLength != numSamples * sizeof(uint16_t))
       {
-        getMessengerLogger()->error("Frame %d: null uncompressed data", clientFrameId);
+        getMessengerLogger()->error("Frame %d: null or %d byte uncompressed data", clientFrameId,
+                                    uncompressedLength);
         allValid = false;
       }
       else
       {
         getMessengerLogger()->info("Frame %d: received decompressed data", clientFrameId);
         // copy pixels for validation
-        size_t numSamples = (size_t)TEST_WIDTH * TEST_HEIGHT * TEST_SAMPLES;
         DecompressedFrame df;
         df.clientFrameId = clientFrameId;
         df.pixels.assign(ptr, ptr + numSamples);
