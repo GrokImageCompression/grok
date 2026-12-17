@@ -793,6 +793,18 @@ add_test(NAME grk_shm_batch_compress
   COMMAND grk_shm_batch_compress $<TARGET_FILE:grk_compress>)
 set_tests_properties(grk_shm_batch_compress PROPERTIES RESOURCE_LOCK shm_grok)
 
+add_executable(grk_shm_batch_compress_failure grk_shm_batch_compress_failure.cpp)
+target_include_directories(grk_shm_batch_compress_failure PRIVATE
+  ${GROK_SOURCE_DIR}/src/lib/codec/shared
+)
+target_link_libraries(grk_shm_batch_compress_failure ${GROK_CORE_NAME} Threads::Threads)
+if(CMAKE_SYSTEM_NAME STREQUAL "Linux")
+  target_link_libraries(grk_shm_batch_compress_failure rt)
+endif()
+add_test(NAME grk_shm_batch_compress_failure
+  COMMAND grk_shm_batch_compress_failure $<TARGET_FILE:grk_compress>)
+set_tests_properties(grk_shm_batch_compress_failure PROPERTIES RESOURCE_LOCK shm_grok TIMEOUT 60)
+
 add_executable(grk_shm_batch_decompress grk_shm_batch_decompress.cpp)
 target_include_directories(grk_shm_batch_decompress PRIVATE
   ${GROK_SOURCE_DIR}/src/lib/codec/shared

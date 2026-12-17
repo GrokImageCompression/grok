@@ -618,6 +618,19 @@ int GrkCompress::shmBatchCompress(CompressInitParams* initParams)
   std::mutex flushMutex;
   std::condition_variable flushCv;
 
+  auto finishFrame = [&](uint32_t clientFrameId, const BufferSrc& compressedSlot,
+                         uint64_t compressedLen) {
+    messenger_->send(GRK_MSGR_BATCH_SUBMIT_COMPRESSED, clientFrameId, compressedSlot.frameId_,
+                     compressedLen);
+
+    uint32_t count = ++framesProcessed;
+    if(flushRequested.load() && count >= flushTarget.load())
+    {
+      std::lock_guard<std::mutex> lk(flushMutex);
+      flushCv.notify_all();
+    }
+  };
+
   auto processor = [&](std::string message) {
     Msg msg(message);
     auto msgTag = msg.next();
@@ -651,6 +664,9 @@ int GrkCompress::shmBatchCompress(CompressInitParams* initParams)
       {
         spdlog::error("shmBatchCompress: failed to create image for frame {}", clientFrameId);
         messenger_->send(GRK_MSGR_BATCH_PROCESSED_UNCOMPRESSED, uncompressedFrameId);
+        BufferSrc emptySlot;
+        if(messenger_->availableBuffers_.waitAndPop(emptySlot))
+          finishFrame(clientFrameId, emptySlot, 0);
         return;
       }
 
@@ -704,21 +720,8 @@ int GrkCompress::shmBatchCompress(CompressInitParams* initParams)
       grk_object_unref(&image->obj);
 
       if(!compressedLen)
-      {
         spdlog::error("shmBatchCompress: compression failed for frame {}", clientFrameId);
-        messenger_->availableBuffers_.push(compressedSlot);
-        return;
-      }
-
-      messenger_->send(GRK_MSGR_BATCH_SUBMIT_COMPRESSED, clientFrameId, compressedSlot.frameId_,
-                       compressedLen);
-
-      uint32_t count = ++framesProcessed;
-      if(flushRequested.load() && count >= flushTarget.load())
-      {
-        std::lock_guard<std::mutex> lk(flushMutex);
-        flushCv.notify_all();
-      }
+      finishFrame(clientFrameId, compressedSlot, compressedLen);
     }
     else if(msgTag == GRK_MSGR_BATCH_FLUSH)
     {
