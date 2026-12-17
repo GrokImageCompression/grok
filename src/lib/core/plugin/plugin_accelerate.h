@@ -34,6 +34,6 @@ void pluginCountAcceleratedFrame(void);
 // 0: tile holds the image's compressed code blocks, 1: the plugin does not
 // handle these parameters or this image, -1: the device failed
 int32_t pluginEncodeImage(const grk_cparameters* parameters, grk_image* image,
-                          grk_plugin_tile** tile, void** rawTile);
-void pluginReleaseEncodedTile(grk_plugin_tile* tile, void* rawTile);
+                          grk_plugin_tile** tile);
+void pluginReleaseEncodedTile(grk_plugin_tile* tile);
 } // namespace grk

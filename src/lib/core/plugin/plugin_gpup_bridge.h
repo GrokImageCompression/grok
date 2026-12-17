@@ -16,6 +16,7 @@
 #define GPUP_TYPES_ONLY
 #include "gpup/gpu_plugin_shared.h"
 #undef GPUP_TYPES_ONLY
+#include <cstddef>
 #include <cstring>
 
 namespace grk
@@ -212,258 +213,65 @@ inline void gpup_to_grk_image_shallow(const gpup_image* src, grk_image* dst)
   // comps must be allocated by caller
 }
 
+#define SAME_FIELD(gpup, gpupField, grk, grkField)                      \
+  static_assert(offsetof(gpup, gpupField) == offsetof(grk, grkField) && \
+                sizeof(gpup::gpupField) == sizeof(grk::grkField))
+
 static_assert(sizeof(gpup_pass) == sizeof(grk_plugin_pass));
-static_assert(offsetof(gpup_pass, distortionDecrease) ==
-              offsetof(grk_plugin_pass, distortion_decrease));
-static_assert(offsetof(gpup_pass, rate) == offsetof(grk_plugin_pass, rate));
-static_assert(offsetof(gpup_pass, length) == offsetof(grk_plugin_pass, length));
-static_assert(offsetof(gpup_pass, term) == offsetof(grk_plugin_pass, term));
-static_assert(offsetof(gpup_pass, slope) == offsetof(grk_plugin_pass, slope));
+SAME_FIELD(gpup_pass, rate, grk_plugin_pass, rate);
+SAME_FIELD(gpup_pass, distortionDecrease, grk_plugin_pass, distortion_decrease);
+SAME_FIELD(gpup_pass, length, grk_plugin_pass, length);
+SAME_FIELD(gpup_pass, term, grk_plugin_pass, term);
+SAME_FIELD(gpup_pass, slope, grk_plugin_pass, slope);
+
+static_assert(sizeof(gpup_code_block) == sizeof(grk_plugin_code_block));
+SAME_FIELD(gpup_code_block, x0, grk_plugin_code_block, x0);
+SAME_FIELD(gpup_code_block, y0, grk_plugin_code_block, y0);
+SAME_FIELD(gpup_code_block, x1, grk_plugin_code_block, x1);
+SAME_FIELD(gpup_code_block, y1, grk_plugin_code_block, y1);
+SAME_FIELD(gpup_code_block, contextStream, grk_plugin_code_block, context_stream);
+SAME_FIELD(gpup_code_block, numPix, grk_plugin_code_block, num_pix);
+SAME_FIELD(gpup_code_block, compressedData, grk_plugin_code_block, compressed_data);
+SAME_FIELD(gpup_code_block, compressedDataLength, grk_plugin_code_block, compressed_data_length);
+SAME_FIELD(gpup_code_block, numBitPlanes, grk_plugin_code_block, num_bit_planes);
+SAME_FIELD(gpup_code_block, numPasses, grk_plugin_code_block, num_passes);
+SAME_FIELD(gpup_code_block, passes, grk_plugin_code_block, passes);
+SAME_FIELD(gpup_code_block, sortedIndex, grk_plugin_code_block, sorted_index);
+SAME_FIELD(gpup_code_block, cleanupLength, grk_plugin_code_block, cleanup_length);
+SAME_FIELD(gpup_code_block, refinementLength, grk_plugin_code_block, refinement_length);
+SAME_FIELD(gpup_code_block, missingMsbs, grk_plugin_code_block, missing_msbs);
+
+static_assert(sizeof(gpup_precinct) == sizeof(grk_plugin_precinct));
+SAME_FIELD(gpup_precinct, numBlocks, grk_plugin_precinct, num_blocks);
+SAME_FIELD(gpup_precinct, blocks, grk_plugin_precinct, blocks);
+
+static_assert(sizeof(gpup_band) == sizeof(grk_plugin_band));
+SAME_FIELD(gpup_band, orientation, grk_plugin_band, orientation);
+SAME_FIELD(gpup_band, numPrecincts, grk_plugin_band, num_precincts);
+SAME_FIELD(gpup_band, precincts, grk_plugin_band, precincts);
+SAME_FIELD(gpup_band, stepsize, grk_plugin_band, stepsize);
+SAME_FIELD(gpup_band, numBitPlanes, grk_plugin_band, num_bit_planes);
+
+static_assert(sizeof(gpup_resolution) == sizeof(grk_plugin_resolution));
+SAME_FIELD(gpup_resolution, level, grk_plugin_resolution, level);
+SAME_FIELD(gpup_resolution, numBands, grk_plugin_resolution, num_bands);
+SAME_FIELD(gpup_resolution, band, grk_plugin_resolution, band);
+
+static_assert(sizeof(gpup_tile_component) == sizeof(grk_plugin_tile_component));
+SAME_FIELD(gpup_tile_component, numResolutions, grk_plugin_tile_component, numresolutions);
+SAME_FIELD(gpup_tile_component, resolutions, grk_plugin_tile_component, resolutions);
+
+static_assert(sizeof(gpup_tile) == sizeof(grk_plugin_tile));
+SAME_FIELD(gpup_tile, decompress_flags, grk_plugin_tile, decompress_flags);
+SAME_FIELD(gpup_tile, numComponents, grk_plugin_tile, num_components);
+SAME_FIELD(gpup_tile, tileComponents, grk_plugin_tile, tile_components);
+
+#undef SAME_FIELD
 static_assert(GPUP_MAX_PASSES == GRK_MAX_PASSES);
 
-/* ── gpup_tile → grk_plugin_tile (deep wrapper — shares data pointers) ── */
-/*
- * Creates a grk_plugin_tile tree that mirrors a gpup_tile tree.
- * All data buffers (compressedData, passes, contextStream) are SHARED —
- * only the tree scaffolding is newly allocated.
- * Caller must free with grk_plugin_tile_free_wrapper().
- */
-inline grk_plugin_tile* gpup_tile_to_grk(gpup_tile* src)
+inline grk_plugin_tile* gpup_tile_as_grk(gpup_tile* tile)
 {
-  if(!src)
-    return nullptr;
-  auto* dst = new grk_plugin_tile();
-  dst->decompress_flags = src->decompress_flags;
-  dst->num_components = (uint16_t)src->numComponents;
-  dst->tile_components = new grk_plugin_tile_component*[src->numComponents]();
-  for(size_t c = 0; c < src->numComponents; ++c)
-  {
-    auto* sc = src->tileComponents[c];
-    auto* dc = new grk_plugin_tile_component();
-    dc->numresolutions = (uint8_t)sc->numResolutions;
-    dc->resolutions = new grk_plugin_resolution*[sc->numResolutions]();
-    for(size_t r = 0; r < sc->numResolutions; ++r)
-    {
-      auto* sr = sc->resolutions[r];
-      auto* dr = new grk_plugin_resolution();
-      dr->level = (uint8_t)sr->level;
-      dr->num_bands = (uint8_t)sr->numBands;
-      dr->band = new grk_plugin_band*[sr->numBands]();
-      for(size_t b = 0; b < sr->numBands; ++b)
-      {
-        auto* sb = sr->band[b];
-        auto* db = new grk_plugin_band();
-        db->orientation = sb->orientation;
-        db->num_precincts = sb->numPrecincts;
-        db->precincts = new grk_plugin_precinct*[sb->numPrecincts]();
-        db->stepsize = sb->stepsize;
-        db->num_bit_planes = sb->numBitPlanes;
-        for(uint64_t p = 0; p < sb->numPrecincts; ++p)
-        {
-          auto* sp = sb->precincts[p];
-          auto* dp = new grk_plugin_precinct();
-          dp->num_blocks = sp->numBlocks;
-          dp->blocks = new grk_plugin_code_block*[sp->numBlocks]();
-          for(uint64_t k = 0; k < sp->numBlocks; ++k)
-          {
-            auto* skb = sp->blocks[k];
-            auto* dkb = new grk_plugin_code_block();
-            dkb->x0 = skb->x0;
-            dkb->y0 = skb->y0;
-            dkb->x1 = skb->x1;
-            dkb->y1 = skb->y1;
-            dkb->context_stream = skb->contextStream; // shared
-            dkb->num_pix = skb->numPix;
-            dkb->compressed_data = skb->compressedData; // shared
-            dkb->compressed_data_length = skb->compressedDataLength;
-            dkb->num_bit_planes = skb->numBitPlanes;
-            dkb->num_passes = (uint8_t)skb->numPasses;
-            dkb->passes = reinterpret_cast<grk_plugin_pass*>(skb->passes); // shared
-            dkb->sorted_index = skb->sortedIndex;
-            dkb->cleanup_length = skb->cleanupLength;
-            dkb->refinement_length = skb->refinementLength;
-            dkb->missing_msbs = skb->missingMsbs;
-            dp->blocks[k] = dkb;
-          }
-          db->precincts[p] = dp;
-        }
-        dr->band[b] = db;
-      }
-      dc->resolutions[r] = dr;
-    }
-    dst->tile_components[c] = dc;
-  }
-  return dst;
-}
-
-/* ── Fast update: reuse existing wrapper tree, just update shared data pointers ──
- * All tiles in a batch have identical structure (same image dimensions).
- * Instead of allocating a new wrapper tree for each tile, we reuse the
- * existing one and update only the data pointers that change per tile.
- */
-inline void gpup_tile_update_grk(grk_plugin_tile* dst, gpup_tile* src)
-{
-  if(!dst || !src)
-    return;
-  dst->decompress_flags = src->decompress_flags;
-  uint16_t nc = std::min(dst->num_components, (uint16_t)src->numComponents);
-  for(uint16_t c = 0; c < nc; ++c)
-  {
-    auto* dc = dst->tile_components[c];
-    auto* sc = src->tileComponents[c];
-    if(!dc || !sc)
-      continue;
-    uint8_t nr = std::min(dc->numresolutions, (uint8_t)sc->numResolutions);
-    for(uint8_t r = 0; r < nr; ++r)
-    {
-      auto* dr = dc->resolutions[r];
-      auto* sr = sc->resolutions[r];
-      if(!dr || !sr)
-        continue;
-      uint8_t nb = std::min(dr->num_bands, (uint8_t)sr->numBands);
-      for(uint8_t b = 0; b < nb; ++b)
-      {
-        auto* db = dr->band[b];
-        auto* sb = sr->band[b];
-        if(!db || !sb)
-          continue;
-        db->stepsize = sb->stepsize;
-        db->num_bit_planes = sb->numBitPlanes;
-        uint64_t np = std::min(db->num_precincts, sb->numPrecincts);
-        for(uint64_t p = 0; p < np; ++p)
-        {
-          auto* dp = db->precincts[p];
-          auto* sp = sb->precincts[p];
-          if(!dp || !sp)
-            continue;
-          uint64_t nk = std::min(dp->num_blocks, sp->numBlocks);
-          for(uint64_t k = 0; k < nk; ++k)
-          {
-            auto* dkb = dp->blocks[k];
-            auto* skb = sp->blocks[k];
-            if(!dkb || !skb)
-              continue;
-            dkb->context_stream = skb->contextStream;
-            dkb->num_pix = skb->numPix;
-            dkb->compressed_data = skb->compressedData;
-            dkb->compressed_data_length = skb->compressedDataLength;
-            dkb->num_bit_planes = skb->numBitPlanes;
-            dkb->num_passes = (uint8_t)skb->numPasses;
-            dkb->passes = reinterpret_cast<grk_plugin_pass*>(skb->passes);
-            dkb->sorted_index = skb->sortedIndex;
-            dkb->cleanup_length = skb->cleanupLength;
-            dkb->refinement_length = skb->refinementLength;
-            dkb->missing_msbs = skb->missingMsbs;
-          }
-        }
-      }
-    }
-  }
-}
-
-/* ── Sync codeblock metadata from grk_plugin_tile wrapper back to original gpup_tile ──
- * After T2 decompress, the host fills wrapper codeblock metadata (num_passes,
- * num_bit_planes, compressed_data_length).  The compressed data buffer is shared,
- * but the metadata fields are separate copies.  This function syncs them back so
- * the GPU plugin's transferDecodeInfo() sees the updated values.
- */
-inline void grk_tile_sync_metadata_to_gpup(grk_plugin_tile* wrapper, gpup_tile* original)
-{
-  if(!wrapper || !original)
-    return;
-  uint16_t nc = std::min(wrapper->num_components, (uint16_t)original->numComponents);
-  for(uint16_t c = 0; c < nc; ++c)
-  {
-    auto* wc = wrapper->tile_components[c];
-    auto* oc = original->tileComponents[c];
-    if(!wc || !oc)
-      continue;
-    uint8_t nr = std::min(wc->numresolutions, (uint8_t)oc->numResolutions);
-    for(uint8_t r = 0; r < nr; ++r)
-    {
-      auto* wr = wc->resolutions[r];
-      auto* or_ = oc->resolutions[r];
-      if(!wr || !or_)
-        continue;
-      uint8_t nb = std::min(wr->num_bands, (uint8_t)or_->numBands);
-      for(uint8_t b = 0; b < nb; ++b)
-      {
-        auto* wb = wr->band[b];
-        auto* ob = or_->band[b];
-        if(!wb || !ob)
-          continue;
-        // sync band-level stepsize (host sets it in decompress_synch_plugin_with_host)
-        ob->stepsize = wb->stepsize;
-        ob->numBitPlanes = wb->num_bit_planes;
-        uint64_t np = std::min(wb->num_precincts, ob->numPrecincts);
-        for(uint64_t p = 0; p < np; ++p)
-        {
-          auto* wp = wb->precincts[p];
-          auto* op = ob->precincts[p];
-          if(!wp || !op)
-            continue;
-          uint64_t nk = std::min(wp->num_blocks, op->numBlocks);
-          for(uint64_t k = 0; k < nk; ++k)
-          {
-            auto* wkb = wp->blocks[k];
-            auto* okb = op->blocks[k];
-            if(!wkb || !okb)
-              continue;
-            okb->compressedData = wkb->compressed_data;
-            okb->compressedDataLength = wkb->compressed_data_length;
-            okb->numBitPlanes = wkb->num_bit_planes;
-            okb->numPasses = wkb->num_passes;
-            okb->cleanupLength = wkb->cleanup_length;
-            okb->refinementLength = wkb->refinement_length;
-            okb->missingMsbs = wkb->missing_msbs;
-          }
-        }
-      }
-    }
-  }
-}
-
-/* Free the wrapper tree created by gpup_tile_to_grk (does NOT free shared data) */
-inline void grk_plugin_tile_free_wrapper(grk_plugin_tile* t)
-{
-  if(!t)
-    return;
-  for(uint16_t c = 0; c < t->num_components; ++c)
-  {
-    auto* tc = t->tile_components[c];
-    if(!tc)
-      continue;
-    for(uint8_t r = 0; r < tc->numresolutions; ++r)
-    {
-      auto* res = tc->resolutions[r];
-      if(!res)
-        continue;
-      for(uint8_t b = 0; b < res->num_bands; ++b)
-      {
-        auto* band = res->band[b];
-        if(!band)
-          continue;
-        for(uint64_t p = 0; p < band->num_precincts; ++p)
-        {
-          auto* prc = band->precincts[p];
-          if(!prc)
-            continue;
-          for(uint64_t k = 0; k < prc->num_blocks; ++k)
-            delete prc->blocks[k];
-          delete[] prc->blocks;
-          delete prc;
-        }
-        delete[] band->precincts;
-        delete band;
-      }
-      delete[] res->band;
-      delete res;
-    }
-    delete[] tc->resolutions;
-    delete tc;
-  }
-  delete[] t->tile_components;
-  delete t;
+  return reinterpret_cast<grk_plugin_tile*>(tile);
 }
 
 /* ── grk_stream_params → gpup_stream_params ───────────────────── */

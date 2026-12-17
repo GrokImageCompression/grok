@@ -250,7 +250,7 @@ typedef struct _gpup_code_block
   uint8_t* compressedData;
   uint32_t compressedDataLength;
   uint8_t numBitPlanes;
-  size_t numPasses;
+  uint8_t numPasses;
   gpup_pass* passes;
   unsigned int sortedIndex;
   /* HT: cleanup bytes then refinement bytes in compressedData */
@@ -276,21 +276,21 @@ typedef struct _gpup_band
 
 typedef struct _gpup_resolution
 {
-  size_t level;
-  size_t numBands;
+  uint8_t level;
+  uint8_t numBands;
   gpup_band** band;
 } gpup_resolution;
 
 typedef struct _gpup_tile_component
 {
-  size_t numResolutions;
+  uint8_t numResolutions;
   gpup_resolution** resolutions;
 } gpup_tile_component;
 
 typedef struct _gpup_tile
 {
   uint32_t decompress_flags;
-  size_t numComponents;
+  uint16_t numComponents;
   gpup_tile_component** tileComponents;
 } gpup_tile;
 

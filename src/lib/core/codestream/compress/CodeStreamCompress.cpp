@@ -962,10 +962,9 @@ uint64_t CodeStreamCompress::compress(grk_plugin_tile* tile)
   struct PluginTileRelease
   {
     grk_plugin_tile* tile = nullptr;
-    void* raw = nullptr;
     ~PluginTileRelease()
     {
-      pluginReleaseEncodedTile(tile, raw);
+      pluginReleaseEncodedTile(tile);
     }
   } pluginTile;
   // the plugin's file and batch encodes pass in the tile they coded
@@ -976,8 +975,7 @@ uint64_t CodeStreamCompress::compress(grk_plugin_tile* tile)
     int32_t rc;
     {
       std::lock_guard<std::mutex> guard(pluginFrameMutex());
-      rc = pluginEncodeImage(pluginParameters_.get(), headerImage_, &pluginTile.tile,
-                             &pluginTile.raw);
+      rc = pluginEncodeImage(pluginParameters_.get(), headerImage_, &pluginTile.tile);
     }
     if(rc < 0)
     {

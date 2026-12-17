@@ -1023,6 +1023,14 @@ uint64_t grk_compress_frame(grk_object* codecWrapper, grk_image* image, grk_plug
   }
   return 0;
 }
+bool grk_compress_rewind(grk_object* codecWrapper, uint16_t rateControlSlopeHint)
+{
+  if(!codecWrapper)
+    return false;
+  auto codec = Codec::getImpl(codecWrapper);
+
+  return codec->compressor_ && codec->compressor_->prepareNextFrame(rateControlSlopeHint);
+}
 bool grk_compress_finish(grk_object* codecWrapper)
 {
   if(codecWrapper)
@@ -1315,10 +1323,9 @@ typedef int32_t (*GPUP_ENCODE_MEM)(gpup_compress_params* compress_parameters, gp
 typedef void (*GPUP_TILE_FREE)(gpup_tile* tile);
 
 int32_t pluginEncodeImage(const grk_cparameters* parameters, grk_image* image,
-                          grk_plugin_tile** tile, void** rawTile)
+                          grk_plugin_tile** tile)
 {
   *tile = nullptr;
-  *rawTile = nullptr;
   auto mgr = minpf_get_plugin_manager();
   if(!pluginLoaded || !mgr || mgr->num_libraries == 0)
     return 1;
@@ -1338,14 +1345,12 @@ int32_t pluginEncodeImage(const grk_cparameters* parameters, grk_image* image,
   gpup_image_free_shell(gpupImage);
   if(rc != 0)
     return rc < 0 ? -1 : 1;
-  *tile = gpup_tile_to_grk(gpupTile);
-  *rawTile = gpupTile;
+  *tile = gpup_tile_as_grk(gpupTile);
   return 0;
 }
-void pluginReleaseEncodedTile(grk_plugin_tile* tile, void* rawTile)
+void pluginReleaseEncodedTile(grk_plugin_tile* tile)
 {
-  grk_plugin_tile_free_wrapper(tile);
-  if(!rawTile)
+  if(!tile)
     return;
   auto mgr = minpf_get_plugin_manager();
   if(!mgr || mgr->num_libraries == 0)
@@ -1353,7 +1358,7 @@ void pluginReleaseEncodedTile(grk_plugin_tile* tile, void* rawTile)
   auto freeTile =
       (GPUP_TILE_FREE)minpf_get_symbol(mgr->dynamic_libraries[0], gpup_tile_free_method_name);
   if(freeTile)
-    freeTile((gpup_tile*)rawTile);
+    freeTile((gpup_tile*)tile);
 }
 } // namespace grk
 GRK_API bool GRK_CALLCONV grk_plugin_init(grk_plugin_init_info initInfo)
@@ -1397,25 +1402,6 @@ static grk_cparameters* s_originalCompressParams = nullptr;
 
 static const uint16_t maxWrappedComponents = 16;
 
-/* the wrapper tree is deep, so keep it and re-point it when the batch pool
-   hands back the same gpup_tile with new data */
-static grk_plugin_tile* wrapPluginTile(gpup_tile* tile)
-{
-  static thread_local grk_plugin_tile* cachedWrapper = nullptr;
-  static thread_local const gpup_tile* cachedSource = nullptr;
-  if(tile != cachedSource)
-  {
-    grk_plugin_tile_free_wrapper(cachedWrapper);
-    cachedWrapper = gpup_tile_to_grk(tile);
-    cachedSource = tile;
-  }
-  else if(tile && cachedWrapper)
-  {
-    gpup_tile_update_grk(cachedWrapper, tile);
-  }
-  return cachedWrapper;
-}
-
 /* shallow wrapper: image and comps are the caller's storage, sample data is shared */
 static void wrapPluginImage(const gpup_image* source, grk_image* image, grk_image_comp* comps)
 {
@@ -1458,7 +1444,7 @@ uint64_t grk_plugin_internal_encode_callback(gpup_compress_callback_info* info)
   grk_info.output_file_name_is_relative = info->outputFileNameIsRelative;
   grk_info.output_file_name = info->output_file_name;
   grk_info.compressor_parameters = s_originalCompressParams;
-  grk_info.tile = wrapPluginTile(info->tile);
+  grk_info.tile = gpup_tile_as_grk(info->tile);
   grk_info.error_code = info->error_code;
   gpup_to_grk_stream_params(&info->stream_params, &grk_info.stream_params);
 
@@ -1691,11 +1677,11 @@ static uint64_t batchMemoryEncodeCallback(gpup_compress_callback_info* info)
     auto slopeHint = batchMemorySlopeHint.load(std::memory_order_relaxed);
     if(!entry.codec)
       entry.codec = createBatchMemoryCodec(info->image, entry.codestream, slopeHint);
-    else if(!Codec::getImpl(entry.codec)->compressor_->prepareNextFrame(slopeHint))
+    else if(!grk_compress_rewind(entry.codec, slopeHint))
       releaseBatchMemoryCodec(entry);
     if(entry.codec)
     {
-      length = grk_compress(entry.codec, wrapPluginTile(info->tile));
+      length = grk_compress(entry.codec, gpup_tile_as_grk(info->tile));
       batchMemorySlopeHint.store(grk_compress_get_slope_threshold(entry.codec),
                                  std::memory_order_relaxed);
       if(!length)
@@ -1968,30 +1954,7 @@ int32_t grk_plugin_internal_decode_callback(PluginDecodeCallbackInfo* info)
   grokInfo.codec = (grk_object*)info->codec;
   grokInfo.plugin_owns_image = info->plugin_owns_image;
 
-  // Cache the tile wrapper to avoid repeated deep alloc/free on every callback
-  // (the plugin calls back multiple times per tile: HEADER, T2, POST_T1, CLEAN)
-  static thread_local grk_plugin_tile* s_cachedTileWrapper = nullptr;
-  static thread_local const gpup_tile* s_cachedTileSrc = nullptr;
-  if(info->tile != s_cachedTileSrc)
-  {
-    if(s_cachedTileWrapper && info->tile)
-    {
-      // Reuse existing wrapper structure — just update data pointers
-      gpup_tile_update_grk(s_cachedTileWrapper, info->tile);
-    }
-    else
-    {
-      grk_plugin_tile_free_wrapper(s_cachedTileWrapper);
-      s_cachedTileWrapper = info->tile ? gpup_tile_to_grk(info->tile) : nullptr;
-    }
-    s_cachedTileSrc = info->tile;
-  }
-  else if(s_cachedTileWrapper && info->tile && (info->decompress_flags & GPUP_DECODE_T2))
-  {
-    // a batch frees each tile and the next one often lands at the same address
-    gpup_tile_update_grk(s_cachedTileWrapper, info->tile);
-  }
-  grokInfo.tile = s_cachedTileWrapper;
+  grokInfo.tile = gpup_tile_as_grk(info->tile);
   grokInfo.codestream = info->codestream;
   grokInfo.codestream_length = info->codestreamLength;
   grokInfo.frame_user = info->frameUser;
@@ -2091,19 +2054,6 @@ int32_t grk_plugin_internal_decode_callback(PluginDecodeCallbackInfo* info)
   info->codec = (gpup_codec*)grokInfo.codec;
   grk_to_gpup_header_info(&grokInfo.header_info, &info->header_info);
   info->format_private = grokInfo.format_private;
-
-  // After T2 callback: sync codeblock metadata from wrapper back to original gpup_tile
-  // so that transferDecodeInfo() sees the updated num_passes, num_bit_planes, etc.
-  if((info->decompress_flags & GPUP_DECODE_T2) && s_cachedTileWrapper && info->tile)
-    grk_tile_sync_metadata_to_gpup(s_cachedTileWrapper, info->tile);
-
-  // Free cached tile wrapper on CLEAN (final callback for this tile)
-  if(info->decompress_flags & GRK_PLUGIN_DECODE_CLEAN)
-  {
-    grk_plugin_tile_free_wrapper(s_cachedTileWrapper);
-    s_cachedTileWrapper = nullptr;
-    s_cachedTileSrc = nullptr;
-  }
 
   return rc;
 }

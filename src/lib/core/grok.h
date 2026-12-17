@@ -2038,6 +2038,17 @@ GRK_API uint64_t GRK_CALLCONV grk_compress_frame(grk_object* codec, grk_image* i
                                                  grk_plugin_tile* tile);
 
 /**
+ * @brief Rewinds a J2K codec that writes to memory, so that the next grk_compress()
+ * writes a new code stream over the previous one.
+ * The next grk_compress() needs a plugin tile, from an image with the size, components
+ * and compression parameters that were passed to grk_compress_init().
+ * @param codec compression codec (see @ref grk_object)
+ * @param rate_control_slope_hint see grk_cparameters::rate_control_slope_hint
+ * @return false if the codec cannot be rewound
+ */
+GRK_API bool GRK_CALLCONV grk_compress_rewind(grk_object* codec, uint16_t rate_control_slope_hint);
+
+/**
  * @brief Finalizes a multi-frame compress container (e.g. writes MJ2 moov box).
  * For single-image formats this is a no-op.
  * @param codec compression codec (see @ref grk_object)

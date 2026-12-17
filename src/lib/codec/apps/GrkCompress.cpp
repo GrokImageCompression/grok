@@ -110,6 +110,7 @@ namespace grk
 {
 
 static uint64_t pluginCompressCallback(grk_plugin_compress_user_callback_info* info);
+static uint64_t compressFrame(grk_plugin_compress_user_callback_info* info, bool isPluginBatch);
 
 grk_img_fol img_fol_plugin, out_fol_plugin;
 // grok compresses strip input without the plugin
@@ -572,6 +573,14 @@ cleanup:
   return success;
 }
 
+static size_t maxCodestreamBytes(uint32_t width, uint32_t height, uint32_t numComponents,
+                                 uint32_t precision)
+{
+  auto uncompressedBytes = (size_t)width * height * numComponents * ((precision + 7) / 8);
+
+  return std::max<size_t>(uncompressedBytes * 3 / 2, 4096);
+}
+
 int GrkCompress::shmBatchCompress(CompressInitParams* initParams)
 {
   using namespace grk_plugin;
@@ -595,10 +604,7 @@ int GrkCompress::shmBatchCompress(CompressInitParams* initParams)
   uint32_t imgDepth = batchMsg.nextUint();
 
   size_t uncompressedFrameSize = Messenger::uncompressedFrameSize(imgWidth, imgHeight, imgSpp);
-  // conservative upper bound for compressed frame size
-  size_t compressedFrameSize = (size_t)imgWidth * imgHeight * imgSpp * ((imgDepth + 7) / 8) * 3 / 2;
-  if(compressedFrameSize < 4096)
-    compressedFrameSize = 4096;
+  size_t compressedFrameSize = maxCodestreamBytes(imgWidth, imgHeight, imgSpp, imgDepth);
   const size_t numFrames = 8;
 
   setMessengerLogger(new MessengerLogger("[SHM-CPU] "));
@@ -757,12 +763,116 @@ int GrkCompress::shmBatchCompress(CompressInitParams* initParams)
   return 0;
 }
 
+namespace
+{
+  struct BatchCodec
+  {
+    grk_object* codec = nullptr;
+    // the codec's stream points into this buffer
+    std::unique_ptr<uint8_t[]> codestream;
+    std::vector<uint32_t> imageShape;
+  };
+  std::mutex idleBatchCodecsMutex;
+  std::vector<BatchCodec> idleBatchCodecs;
+
+  std::vector<uint32_t> getImageShape(const grk_image* image)
+  {
+    std::vector<uint32_t> shape{image->x0, image->y0, image->x1, image->y1};
+    for(uint16_t c = 0; c < image->numcomps; ++c)
+    {
+      auto comp = image->comps + c;
+      shape.insert(shape.end(), {comp->w, comp->h, comp->dx, comp->dy, comp->prec, comp->sgnd});
+    }
+
+    return shape;
+  }
+
+  BatchCodec takeIdleBatchCodec(const std::vector<uint32_t>& imageShape)
+  {
+    std::lock_guard<std::mutex> guard(idleBatchCodecsMutex);
+    auto idle = std::find_if(idleBatchCodecs.begin(), idleBatchCodecs.end(),
+                             [&](const auto& entry) { return entry.imageShape == imageShape; });
+    if(idle == idleBatchCodecs.end())
+      return {};
+    auto entry = std::move(*idle);
+    idleBatchCodecs.erase(idle);
+
+    return entry;
+  }
+
+  void freeIdleBatchCodecs()
+  {
+    std::lock_guard<std::mutex> guard(idleBatchCodecsMutex);
+    for(auto& entry : idleBatchCodecs)
+      grk_object_unref(entry.codec);
+    idleBatchCodecs.clear();
+  }
+
+  BatchCodec createBatchCodec(grk_image* image, grk_cparameters* parameters,
+                              std::vector<uint32_t> imageShape)
+  {
+    auto codestreamBytes = maxCodestreamBytes(image->x1 - image->x0, image->y1 - image->y0,
+                                              image->numcomps, image->comps[0].prec);
+    BatchCodec entry;
+    entry.codestream = std::make_unique_for_overwrite<uint8_t[]>(codestreamBytes);
+    entry.imageShape = std::move(imageShape);
+    grk_stream_params stream = {};
+    stream.buf = entry.codestream.get();
+    stream.buf_len = codestreamBytes;
+    entry.codec = grk_compress_init(&stream, parameters, image);
+
+    return entry;
+  }
+
+  bool writeCodestream(const std::string& outputFile, const uint8_t* codestream, size_t numBytes)
+  {
+    auto file = fopen(outputFile.c_str(), "wb");
+    if(!file)
+    {
+      spdlog::error("Failed to open file {}.", outputFile);
+      return false;
+    }
+    bool written = fwrite(codestream, 1, numBytes, file) == numBytes;
+    if(fclose(file) != 0 || !written)
+    {
+      spdlog::error("Failed to write file {}.", outputFile);
+      return false;
+    }
+
+    return true;
+  }
+
+  uint64_t compressBatchCodestream(grk_image* image, grk_cparameters* parameters,
+                                   grk_plugin_tile* tile, const std::string& outputFile)
+  {
+    auto imageShape = getImageShape(image);
+    auto entry = takeIdleBatchCodec(imageShape);
+    bool ready =
+        entry.codec && grk_compress_rewind(entry.codec, parameters->rate_control_slope_hint);
+    if(!entry.codec)
+    {
+      entry = createBatchCodec(image, parameters, std::move(imageShape));
+      ready = entry.codec;
+    }
+    uint64_t numBytes = ready ? grk_compress(entry.codec, tile) : 0;
+    if(!numBytes || !writeCodestream(outputFile, entry.codestream.get(), numBytes))
+    {
+      grk_object_unref(entry.codec);
+      return 0;
+    }
+    std::lock_guard<std::mutex> guard(idleBatchCodecsMutex);
+    idleBatchCodecs.push_back(std::move(entry));
+
+    return numBytes;
+  }
+} // namespace
+
 // batch frames compress at the same time, so each one writes its slope threshold to its own copy
 static uint64_t pluginBatchCompressCallback(grk_plugin_compress_user_callback_info* info)
 {
   grk_cparameters frameParameters = *info->compressor_parameters;
   info->compressor_parameters = &frameParameters;
-  return pluginCompressCallback(info);
+  return compressFrame(info, true);
 }
 
 int GrkCompress::pluginBatchCompress(CompressInitParams* initParams)
@@ -780,6 +890,7 @@ int GrkCompress::pluginBatchCompress(CompressInitParams* initParams)
   {
     grk_plugin_wait_for_batch_complete();
     grk_plugin_stop_batch_compress();
+    freeIdleBatchCodecs();
   }
 
   return success;
@@ -2077,6 +2188,11 @@ GrkRC GrkCompress::parseCommandLine(int argc, const char* argv[], CompressInitPa
 
 static uint64_t pluginCompressCallback(grk_plugin_compress_user_callback_info* info)
 {
+  return compressFrame(info, false);
+}
+
+static uint64_t compressFrame(grk_plugin_compress_user_callback_info* info, bool isPluginBatch)
+{
   auto parameters = info->compressor_parameters;
   grk_cparameters frameParameters;
   uint64_t compressedBytes = 0;
@@ -2298,6 +2414,11 @@ static uint64_t pluginCompressCallback(grk_plugin_compress_user_callback_info* i
     attachedPluginMetadata = true;
   }
 #endif
+  if(isPluginBatch && info->tile && frameParameters.cod_format == GRK_FMT_J2K)
+  {
+    compressedBytes = compressBatchCodestream(image, &frameParameters, info->tile, outfile);
+    goto cleanup;
+  }
   if(!info->stream_params.buf)
   {
     safe_strcpy(info->stream_params.file, outfile.c_str());
