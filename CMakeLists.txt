@@ -59,7 +59,10 @@ endif()
 message(STATUS "Architecture: " ${GRK_ARCH})
 
 if(MSVC)
-    add_compile_options(/EHsc /utf-8)
+    # nvcc takes an option that starts with a slash as an input file
+    add_compile_options(
+        "$<$<COMPILE_LANGUAGE:C,CXX>:/EHsc;/utf-8>"
+        "$<$<COMPILE_LANGUAGE:CUDA>:-Xcompiler=/utf-8>")
 endif()
 
 if ( (CMAKE_CXX_COMPILER_ID MATCHES "GNU") AND (CMAKE_CXX_COMPILER_VERSION LESS 10.0) )

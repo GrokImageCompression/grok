@@ -21,6 +21,7 @@
 #include <cstdlib>
 #include <cstring>
 #include <climits>
+#include <new>
 
 /* ── Platform export macros ──────────────────────────────────── */
 
@@ -572,9 +573,9 @@ inline gpup_image* gpup_image_new(uint16_t numcmpts, gpup_image_comp* cmptparms,
         size_t dataSize = (size_t)stride * cmptparms[i].h * sizeof(int32_t);
         dataSize = ((dataSize + GPUP_BUFFER_ALIGNMENT - 1) / GPUP_BUFFER_ALIGNMENT) *
                    GPUP_BUFFER_ALIGNMENT;
-        img->comps[i].data = (int32_t*)std::aligned_alloc(GPUP_BUFFER_ALIGNMENT, dataSize);
-        if(img->comps[i].data)
-          memset(img->comps[i].data, 0, dataSize);
+        img->comps[i].data =
+            (int32_t*)::operator new(dataSize, std::align_val_t{GPUP_BUFFER_ALIGNMENT});
+        memset(img->comps[i].data, 0, dataSize);
         img->comps[i].stride = stride;
         img->comps[i].owns_data = true;
       }
@@ -592,7 +593,7 @@ inline void gpup_image_destroy(gpup_image* img)
     for(uint16_t i = 0; i < img->numcomps; i++)
     {
       if(img->comps[i].owns_data)
-        std::free(img->comps[i].data);
+        ::operator delete(img->comps[i].data, std::align_val_t{GPUP_BUFFER_ALIGNMENT});
     }
     delete[] img->comps;
   }
