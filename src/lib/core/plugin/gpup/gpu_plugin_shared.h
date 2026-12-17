@@ -251,7 +251,7 @@ typedef struct _gpup_code_block
   uint32_t compressedDataLength;
   uint8_t numBitPlanes;
   size_t numPasses;
-  gpup_pass passes[GPUP_MAX_PASSES];
+  gpup_pass* passes;
   unsigned int sortedIndex;
   /* HT: cleanup bytes then refinement bytes in compressedData */
   uint32_t cleanupLength;
