@@ -1336,13 +1336,6 @@ bool GrkImage::apply_palette_clr()
                    compno);
       return false;
     }
-    if((1ULL << comp->prec) > pal->num_entries)
-    {
-      grklog.error("Precision %u of component %u implies max value greater than "
-                   "number of palette entries %u",
-                   comp->prec, compno, pal->num_entries);
-      return false;
-    }
     uint16_t paletteColumn = mapping->palette_column;
     switch(mapping->mapping_type)
     {
