@@ -457,6 +457,54 @@ namespace
     return self->source.read(self->source.ctx, buf, off, len);
   }
 
+  std::unique_ptr<TileBytes> readTileBytes(std::vector<MercuryTlmEntry> parts,
+                                           const ReadSource& source,
+                                           std::atomic<uint64_t>& bufferedBytes,
+                                           uint64_t maxBufferedBytes)
+  {
+    std::sort(parts.begin(), parts.end(), [](const MercuryTlmEntry& a, const MercuryTlmEntry& b) {
+      return a.offset < b.offset;
+    });
+    uint64_t total = 0;
+    for(const auto& part : parts)
+      total += part.length;
+    if(bufferedBytes.fetch_add(total) + total > maxBufferedBytes)
+    {
+      bufferedBytes -= total;
+      return nullptr;
+    }
+    auto tileBytes = std::make_unique<TileBytes>(source, bufferedBytes, total);
+    // page faults inside streamReadAt's mutex made warm full decodes 4-11% slower
+    tileBytes->bytes.reset(new uint8_t[total]());
+    uint64_t bufferOffset = 0;
+    auto& spans = tileBytes->spans;
+    for(const auto& part : parts)
+    {
+      if(!spans.empty() && spans.back().fileOffset + spans.back().length == part.offset)
+        spans.back().length += part.length;
+      else
+        spans.push_back({part.offset, part.length, bufferOffset});
+      bufferOffset += part.length;
+    }
+    for(const auto& span : spans)
+      if(!source.read(source.ctx, tileBytes->bytes.get() + span.bufferOffset, span.fileOffset,
+                      span.length))
+        throw std::runtime_error("tile-part read failed");
+    return tileBytes;
+  }
+
+  ReadSource pathReadSource(MercuryReaders& readers)
+  {
+#if defined(_WIN32)
+    return ReadSource{win32ReadAt, &readers.win32reader, readers.win32reader.size()};
+#else
+    struct stat pathStat;
+    if(fstat(readers.fd, &pathStat) != 0)
+      throw std::runtime_error("fstat failed");
+    return ReadSource{fdReadAt, &readers.fd, (uint64_t)pathStat.st_size};
+#endif
+  }
+
   MercuryPlan* warpPlan(const MercuryMainHeader& header, const MercuryDecodeParams& params,
                         MercuryReaders& readers, uint8_t* err, size_t errCap)
   {
@@ -793,40 +841,6 @@ namespace
       return true;
     }
 
-    std::unique_ptr<TileBytes> readTileBytes(std::vector<MercuryTlmEntry> parts,
-                                             const ReadSource& source)
-    {
-      std::sort(parts.begin(), parts.end(), [](const MercuryTlmEntry& a, const MercuryTlmEntry& b) {
-        return a.offset < b.offset;
-      });
-      uint64_t total = 0;
-      for(const auto& part : parts)
-        total += part.length;
-      if(bufferedTileBytes.fetch_add(total) + total > maxBufferedTileBytes)
-      {
-        bufferedTileBytes -= total;
-        return nullptr;
-      }
-      auto tileBytes = std::make_unique<TileBytes>(source, bufferedTileBytes, total);
-      // page faults inside streamReadAt's mutex made warm full decodes 4-11% slower
-      tileBytes->bytes.reset(new uint8_t[total]());
-      uint64_t bufferOffset = 0;
-      auto& spans = tileBytes->spans;
-      for(const auto& part : parts)
-      {
-        if(!spans.empty() && spans.back().fileOffset + spans.back().length == part.offset)
-          spans.back().length += part.length;
-        else
-          spans.push_back({part.offset, part.length, bufferOffset});
-        bufferOffset += part.length;
-      }
-      for(const auto& span : spans)
-        if(!source.read(source.ctx, tileBytes->bytes.get() + span.bufferOffset, span.fileOffset,
-                        span.length))
-          throw std::runtime_error("tile-part read failed");
-      return tileBytes;
-    }
-
     MercuryPlan* warp(AsyncTile& tile, uint8_t* err, size_t errCap)
     {
       MercuryMainHeader tileHeader = header->header;
@@ -841,7 +855,8 @@ namespace
       {
         try
         {
-          tile.bytes = readTileBytes(tile.parts, *tileByteSource);
+          tile.bytes =
+              readTileBytes(tile.parts, *tileByteSource, bufferedTileBytes, maxBufferedTileBytes);
         }
         catch(const std::bad_alloc&)
         {
@@ -2193,17 +2208,17 @@ bool mercuryFastPath(CodeStreamDecompress& cs)
     // the one tile of a single-tile image is the whole code stream
     const bool tiled = cs.cp_.t_grid_width_ * cs.cp_.t_grid_height_ > 1;
     // per code block segment reads from a path ran TCI 2.5x slower on windows than whole tiles
-#if defined(_WIN32)
     if(tiled && readers.fromPath)
-      state->tileByteSource =
-          ReadSource{win32ReadAt, &readers.win32reader, readers.win32reader.size()};
-#else
-    struct stat pathStat;
-    if(tiled && readers.fromPath && fstat(readers.fd, &pathStat) != 0)
-      MFP_BAIL("fstat failed");
-    if(tiled && readers.fromPath)
-      state->tileByteSource = ReadSource{fdReadAt, &readers.fd, (uint64_t)pathStat.st_size};
-#endif
+    {
+      try
+      {
+        state->tileByteSource = pathReadSource(readers);
+      }
+      catch(const std::runtime_error& e)
+      {
+        MFP_BAIL(e.what());
+      }
+    }
     if(tiled && readers.streamReader.stream)
       // streamReadAt takes one mutex per read
       state->tileByteSource =
@@ -2364,7 +2379,44 @@ bool mercuryFastPath(CodeStreamDecompress& cs)
     mhdr.num_tlm = (uint32_t)mhTlm.size();
   }
 
-  plan = warpPlan(mhdr, mparams, *readers, err, sizeof err);
+  // per code block reads from a path took 4,563 preads for one 131 KB single-tile file
+  std::atomic<uint64_t> bufferedCodestreamBytes{0};
+  std::unique_ptr<TileBytes> codestreamBytes;
+  std::optional<ReadSource> codestreamSource;
+  const bool windowCoversCanvas =
+      cs.region_.empty() || (mparams.win_x0 <= mhdr.x_o_siz && mparams.win_y0 <= mhdr.y_o_siz &&
+                             mparams.win_x1 >= mhdr.x_siz && mparams.win_y1 >= mhdr.y_siz);
+  const bool decodesEveryByte = mparams.reduce == 0 && windowCoversCanvas &&
+                                mparams.max_layers == 0 && (mhdr.num_tlm > 0 || singleTile);
+  if(readers->fromPath && decodesEveryByte)
+  {
+    try
+    {
+      codestreamSource = pathReadSource(*readers);
+      std::vector<MercuryTlmEntry> parts(mhdr.tlm, mhdr.tlm + mhdr.num_tlm);
+      if(parts.empty())
+      {
+        const uint64_t codestreamEnd = mhdr.codestream_len
+                                           ? mhdr.codestream_off + mhdr.codestream_len
+                                           : codestreamSource->size;
+        parts.push_back({mhdr.first_sot_off, codestreamEnd - mhdr.first_sot_off, 0});
+      }
+      codestreamBytes = readTileBytes(std::move(parts), *codestreamSource, bufferedCodestreamBytes,
+                                      MercuryTileState::maxBufferedTileBytes);
+    }
+    catch(const std::bad_alloc&)
+    {
+      MFP_BAIL("tile-part buffer allocation failed");
+    }
+    catch(const std::runtime_error& e)
+    {
+      MFP_BAIL(e.what());
+    }
+  }
+  plan = codestreamBytes
+             ? mercury_warp_loom(&mhdr, &mparams, tileBytesReadAt, codestreamBytes.get(),
+                                 codestreamSource->size, /*local_file=*/false, err, sizeof err)
+             : warpPlan(mhdr, mparams, *readers, err, sizeof err);
   if(!plan)
   {
     // classic's TLM route fails the whole decode at a corrupt tile-part header
