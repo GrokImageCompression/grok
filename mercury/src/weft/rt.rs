@@ -117,6 +117,8 @@ impl Builder {
             queue: Mutex::new(VecDeque::new()),
             work_cv: Condvar::new(),
             done_cv: Condvar::new(),
+            workers_waiting_for_work: AtomicUsize::new(0),
+            threads_waiting_for_stillness: AtomicUsize::new(0),
             outstanding: AtomicUsize::new(0),
             shutdown: AtomicBool::new(false),
             failed: AtomicBool::new(false),
@@ -143,6 +145,9 @@ struct Inner {
     queue: Mutex<VecDeque<NodeId>>,
     work_cv: Condvar,
     done_cv: Condvar,
+    // rust's futex condvar makes a wake syscall on every notify, waiter or not
+    workers_waiting_for_work: AtomicUsize,
+    threads_waiting_for_stillness: AtomicUsize,
     /// Nodes currently scheduled (queued, chained, or running). Zero means
     /// the graph is quiescent.
     outstanding: AtomicUsize,
@@ -213,8 +218,11 @@ impl Inner {
         }
         let mut q = self.queue.lock().unwrap();
         q.push_back(id);
+        let worker_waiting = self.workers_waiting_for_work.load(Ordering::Relaxed) > 0;
         drop(q);
-        self.work_cv.notify_one();
+        if worker_waiting {
+            self.work_cv.notify_one();
+        }
     }
 
     fn tug_external(self: &Arc<Self>, id: NodeId) {
@@ -256,7 +264,11 @@ impl Inner {
                     if let Some(id) = q.pop_front() {
                         break id;
                     }
+                    self.workers_waiting_for_work
+                        .fetch_add(1, Ordering::Relaxed);
                     q = self.work_cv.wait(q).unwrap();
+                    self.workers_waiting_for_work
+                        .fetch_sub(1, Ordering::Relaxed);
                 }
             };
             self.treadle(id);
@@ -315,7 +327,9 @@ impl Inner {
         }
         if self.outstanding.fetch_sub(1, Ordering::AcqRel) == 1 {
             let _guard = self.queue.lock().unwrap();
-            self.done_cv.notify_all();
+            if self.threads_waiting_for_stillness.load(Ordering::Relaxed) > 0 {
+                self.done_cv.notify_all();
+            }
         }
     }
 }
@@ -367,7 +381,10 @@ impl Runtime {
             while self.inner.outstanding.load(Ordering::Acquire) != 0
                 && !self.inner.failed.load(Ordering::Acquire)
             {
+                let waiting = &self.inner.threads_waiting_for_stillness;
+                waiting.fetch_add(1, Ordering::Relaxed);
                 q = self.inner.done_cv.wait(q).unwrap();
+                waiting.fetch_sub(1, Ordering::Relaxed);
             }
         }
         self.inner.stillness()
