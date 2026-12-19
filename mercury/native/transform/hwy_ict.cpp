@@ -4,6 +4,8 @@
 #include <cstdint>
 #include <vector>
 
+#include "XYZTransformConstants.h"
+
 #ifndef MERCURY_XYZ_TABLES
 #define MERCURY_XYZ_TABLES
 // grok's Hwy_rgb_to_xyz lookup tables
@@ -114,18 +116,6 @@ namespace HWY_NAMESPACE
     }
   }
 
-  // grok's Hwy_rgb_to_xyz matrix, which gcc contracts to fma(M02, b, fma(M00, r, M01 * g))
-  static constexpr float DCI_COEFFICIENT = 48.0f / 52.37f;
-  static constexpr float M00 = 0.4124564f * DCI_COEFFICIENT;
-  static constexpr float M01 = 0.3575761f * DCI_COEFFICIENT;
-  static constexpr float M02 = 0.1804375f * DCI_COEFFICIENT;
-  static constexpr float M10 = 0.2126729f * DCI_COEFFICIENT;
-  static constexpr float M11 = 0.7151522f * DCI_COEFFICIENT;
-  static constexpr float M12 = 0.0721750f * DCI_COEFFICIENT;
-  static constexpr float M20 = 0.0193339f * DCI_COEFFICIENT;
-  static constexpr float M21 = 0.1191920f * DCI_COEFFICIENT;
-  static constexpr float M22 = 0.9503041f * DCI_COEFFICIENT;
-
   // gcc and clang fuse classic's scalar a * b + c, MSVC does not
   template<class V>
   HWY_INLINE V classic_mul_add(V a, V b, V c)
@@ -159,9 +149,9 @@ namespace HWY_NAMESPACE
   HWY_INLINE void xyz_ict(DF df, DI di, const MercuryXyzTables& tables, VI r, VI g, VI b,
                           VI dcShift, Vec<DF>& y, Vec<DF>& u, Vec<DF>& v)
   {
-    auto x = xyz_component(df, di, tables, r, g, b, M00, M01, M02);
-    auto yy = xyz_component(df, di, tables, r, g, b, M10, M11, M12);
-    auto z = xyz_component(df, di, tables, r, g, b, M20, M21, M22);
+    auto x = xyz_component(df, di, tables, r, g, b, XYZ_M00, XYZ_M01, XYZ_M02);
+    auto yy = xyz_component(df, di, tables, r, g, b, XYZ_M10, XYZ_M11, XYZ_M12);
+    auto z = xyz_component(df, di, tables, r, g, b, XYZ_M20, XYZ_M21, XYZ_M22);
     ict(df, ConvertTo(df, x + dcShift), ConvertTo(df, yy + dcShift), ConvertTo(df, z + dcShift), y,
         u, v);
   }
@@ -244,8 +234,8 @@ extern "C" MERCURY_ICT_API void mercury_hwy_forward_ict_16(const int16_t* red, c
       red, green, blue, dc_shift, fraction_bits, luma, chroma_blue, chroma_red, samples);
 }
 
-extern "C" MERCURY_ICT_API MercuryXyzTables* mercury_xyz_tables_new(uint32_t precision,
-                                                                    uint32_t out_precision)
+extern "C" MERCURY_ICT_API MercuryXyzTables*
+    mercury_xyz_tables_new(uint32_t precision, uint32_t out_precision, float source_gamma)
 {
   auto tables = new MercuryXyzTables;
   tables->maxValue = (1u << precision) - 1;
@@ -255,7 +245,7 @@ extern "C" MERCURY_ICT_API MercuryXyzTables* mercury_xyz_tables_new(uint32_t pre
   for(uint32_t v = 0; v <= tables->maxValue; ++v)
   {
     float value = (float)v * scale;
-    tables->linear[v] = value <= 0.0f ? 0.0f : std::pow(value, 2.2f);
+    tables->linear[v] = value <= 0.0f ? 0.0f : std::pow(value, source_gamma);
   }
   tables->gammaLutMax = (1u << (precision > out_precision ? precision : out_precision)) - 1;
   const float gammaIndexScale = 1.0f / (float)tables->gammaLutMax;
@@ -263,7 +253,7 @@ extern "C" MERCURY_ICT_API MercuryXyzTables* mercury_xyz_tables_new(uint32_t pre
   for(uint32_t v = 0; v <= tables->gammaLutMax; ++v)
   {
     float value = (float)v * gammaIndexScale;
-    tables->gamma[v] = value <= 0.0f ? 0.0f : std::pow(value, 1.0f / 2.6f);
+    tables->gamma[v] = value <= 0.0f ? 0.0f : std::pow(value, 1.0f / XYZ_DCDM_GAMMA);
   }
   tables->gammaScale = (float)tables->gammaLutMax;
   return tables;

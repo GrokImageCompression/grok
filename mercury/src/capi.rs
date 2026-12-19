@@ -39,11 +39,12 @@ use crate::decode::graph::{
     weave_with_coder,
 };
 use crate::decode::plan::{
-    draft, DecodePlan, Drafted, FetchedPacketFeed, MainHeaderIn, PacketFeed, PltUse,
-    SotChainCursor, SotWalk, TileFeed, TlmEntry,
+    DecodePlan, Drafted, FetchedPacketFeed, MainHeaderIn, PacketFeed, PltUse, SotChainCursor,
+    SotWalk, TileFeed, TlmEntry, draft,
 };
 use crate::decode::read_at::{
-    fetch_missing_runs, ConsumedRuns, FetchedRuns, FilledRuns, LateFetchedRuns, ReadAt, FETCH_GAP_BYTES,
+    ConsumedRuns, FETCH_GAP_BYTES, FetchedRuns, FilledRuns, LateFetchedRuns, ReadAt,
+    fetch_missing_runs,
 };
 use crate::decode::stripe_decoder::{BlockCoder, MercuryStripeBlockInfo};
 use crate::decode::window::intersect;
@@ -1156,7 +1157,7 @@ pub extern "C" fn mercury_bench_dwt(
     iters: i32,
 ) -> f64 {
     use crate::dwt::level_builder::{
-        warp_w5x3_prec, warp_w9x7, warp_w9x7_i16, BandDims, LevelSpec,
+        BandDims, LevelSpec, warp_w5x3_prec, warp_w9x7, warp_w9x7_i16,
     };
     use crate::dwt::synthesis::{AlignedVec, PullStatus, RowSource, SamplePrec, Synthesis};
     use std::collections::VecDeque;
@@ -2294,6 +2295,8 @@ pub struct MercuryEncodeParams {
     pub write_plt: bool,
     // 0 for no XYZ conversion
     pub xyz_source_precision: u32,
+    // exponent that linearises the RGB source, read when xyz_source_precision is set
+    pub xyz_source_gamma: f32,
     // 0 for every core
     pub threads: u32,
     pub submit: Option<HostSubmitFn>,
@@ -2383,7 +2386,8 @@ pub unsafe extern "C" fn mercury_encoder_new(
         || (header.cod.use_ycc
             && !reversible
             && !params.int16_planes
-            && (1..=MAX_XYZ_SOURCE_PRECISION).contains(&params.xyz_source_precision));
+            && (1..=MAX_XYZ_SOURCE_PRECISION).contains(&params.xyz_source_precision)
+            && params.xyz_source_gamma > 0.0);
     let int16_wavelet = params.int16_planes && !reversible;
     let int16_tables_given = !int16_wavelet
         || (!params.int16_level_factors.is_null() && !params.int16_band_scales.is_null());
@@ -2407,7 +2411,10 @@ pub unsafe extern "C" fn mercury_encoder_new(
         },
         split_by_component: params.split_by_component,
         write_plt: params.write_plt,
-        xyz_source_precision: xyz.then_some(params.xyz_source_precision),
+        xyz_source: xyz.then_some(crate::encode::component::XyzSource {
+            precision: params.xyz_source_precision,
+            gamma: params.xyz_source_gamma,
+        }),
         threads: match params.threads {
             0 => std::thread::available_parallelism().map_or(1, |count| count.get()),
             count => count as usize,

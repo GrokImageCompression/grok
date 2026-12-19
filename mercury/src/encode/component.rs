@@ -177,6 +177,13 @@ impl<T: CoefficientSample> ComponentEncoder<T> {
     }
 }
 
+#[derive(Clone, Copy)]
+pub(crate) struct XyzSource {
+    pub precision: u32,
+    // exponent that linearises the code values
+    pub gamma: f32,
+}
+
 // grok's RGB to X'Y'Z' lookup tables for one source precision
 pub(crate) struct XyzTables(*mut MercuryXyzTables);
 
@@ -184,8 +191,8 @@ pub(crate) struct XyzTables(*mut MercuryXyzTables);
 unsafe impl Sync for XyzTables {}
 
 impl XyzTables {
-    pub fn warp(source_precision: u32, coded_precision: u32) -> Self {
-        Self(unsafe { mercury_xyz_tables_new(source_precision, coded_precision) })
+    pub fn warp(source: XyzSource, coded_precision: u32) -> Self {
+        Self(unsafe { mercury_xyz_tables_new(source.precision, coded_precision, source.gamma) })
     }
 }
 

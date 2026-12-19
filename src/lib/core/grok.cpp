@@ -903,10 +903,11 @@ void grk_compress_set_default_params(grk_cparameters* parameters)
   parameters->quant_step_shift = 0;
   parameters->rate_control_tolerance = 0.0;
   parameters->strict_compression_ratios = false;
+  parameters->xyz_source_gamma = 2.2f;
 }
-bool grk_apply_xyz_transform(grk_image* image)
+bool grk_apply_xyz_transform(grk_image* image, float source_gamma)
 {
-  return grk::applyXYZTransform(image);
+  return grk::applyXYZTransform(image, source_gamma);
 }
 static grk_object* createCompressCodec(grk_stream_params* streamParams, grk_cparameters* parameters,
                                        grk_image* image)
@@ -1705,6 +1706,13 @@ GRK_API int32_t GRK_CALLCONV grk_plugin_batch_memory_begin(grk_plugin_batch_memo
   if(!info.compress_parameters || !info.callback || !info.width || !info.height || !info.numcomps ||
      !info.prec)
     return -1;
+  if(info.compress_parameters->apply_xyz_transform &&
+     !(info.compress_parameters->xyz_source_gamma > 0.0f))
+  {
+    grklog.error("XYZ transform: source gamma %f is not positive",
+                 (double)info.compress_parameters->xyz_source_gamma);
+    return -1;
+  }
   auto begin = (GPUP_BATCH_MEMORY_BEGIN)batchMemorySymbol(gpup_batch_memory_begin_method_name);
   if(!begin)
     return 1;
@@ -1851,7 +1859,9 @@ GRK_API bool GRK_CALLCONV grk_plugin_batch_memory_submit(grk_image* frame, void*
         return false;
     }
   }
-  else if(batchMemory.applyXYZ && !applyXYZTransform(frame, xyzTargetPrecision(batchMemory.rsiz)))
+  else if(batchMemory.applyXYZ &&
+          !applyXYZTransform(frame, batchMemory.t2Parameters.xyz_source_gamma,
+                             xyzTargetPrecision(batchMemory.rsiz)))
   {
     return false;
   }

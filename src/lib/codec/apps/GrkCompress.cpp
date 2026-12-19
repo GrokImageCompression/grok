@@ -449,7 +449,8 @@ int GrkCompress::main(int argc, const char** argv, grk_image* in_image, grk_stre
         // Apply RGB → X'Y'Z' colour transform if requested
         if(initParams.parameters.apply_xyz_transform)
         {
-          if(!grk::applyXYZTransform(image, grk::xyzTargetPrecision(initParams.parameters.rsiz)))
+          if(!grk::applyXYZTransform(image, initParams.parameters.xyz_source_gamma,
+                                     grk::xyzTargetPrecision(initParams.parameters.rsiz)))
           {
             spdlog::error("Failed to apply XYZ colour transform");
             grk_object_unref(&image->obj);

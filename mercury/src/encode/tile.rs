@@ -10,7 +10,7 @@ use crate::weft::rt::HostExecutor;
 use super::band_coder::{CodedBand, PendingBand};
 use super::component::{
     CoefficientSample, ComponentEncoder, ComponentParams, Int16RowFeed, Int32RowFeed,
-    ReversibleRowFeed, XyzTables,
+    ReversibleRowFeed, XyzSource, XyzTables,
 };
 use super::rate_control::{ImageRateAllocation, RateTargets, allocate_image_rate, allocate_rate};
 use super::stripe_queue::StripeQueue;
@@ -29,8 +29,8 @@ pub(crate) struct TileEncodeParams<'a> {
     pub rate: RateTargets,
     pub split_by_component: bool,
     pub write_plt: bool,
-    // RGB at this precision, converted like classic's applyXYZTransform
-    pub xyz_source_precision: Option<u32>,
+    // RGB converted like classic's applyXYZTransform
+    pub xyz_source: Option<XyzSource>,
     pub threads: usize,
     pub host: HostExecutor,
     pub int16_planes: bool,
@@ -399,8 +399,8 @@ impl ImageEncoder {
                         precision,
                         mct: cod.use_ycc,
                         xyz: params
-                            .xyz_source_precision
-                            .map(|source_precision| XyzTables::warp(source_precision, precision)),
+                            .xyz_source
+                            .map(|source| XyzTables::warp(source, precision)),
                     },
                 }
             }

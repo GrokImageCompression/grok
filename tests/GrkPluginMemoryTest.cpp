@@ -28,7 +28,7 @@
 namespace grk
 {
 // exported by libgrokj2k, the same transform grk_compress runs for apply_xyz_transform
-GRK_API bool applyXYZTransform(grk_image* image, uint8_t targetPrec);
+GRK_API bool applyXYZTransform(grk_image* image, float sourceGamma, uint8_t targetPrec);
 } // namespace grk
 
 namespace
@@ -522,7 +522,8 @@ void checkCinema()
   auto cpuSource = smoothFrame(kCinemaWidth, kCinemaHeight);
   // the picture both encoders are handed after the colour transform
   auto expected = smoothFrame(kCinemaWidth, kCinemaHeight);
-  if(!gpuSource || !cpuSource || !expected || !grk::applyXYZTransform(expected, kPrecision))
+  if(!gpuSource || !cpuSource || !expected ||
+     !grk::applyXYZTransform(expected, params.xyz_source_gamma, kPrecision))
   {
     fail("cinema frame allocation");
     return;

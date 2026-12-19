@@ -366,7 +366,8 @@ if(GRK_BUILD_MERCURY)
   target_compile_definitions(mercury_kernels PRIVATE
     HWY_STATIC_DEFINE TOOLCHAIN_MISS_ASM_HWCAP_H NDEBUG)
   target_include_directories(mercury_kernels PRIVATE
-    ${MERCURY_DIR}/native ${CMAKE_CURRENT_SOURCE_DIR}/highway ${CMAKE_CURRENT_SOURCE_DIR}/wavelet)
+    ${MERCURY_DIR}/native ${CMAKE_CURRENT_SOURCE_DIR}/highway ${CMAKE_CURRENT_SOURCE_DIR}/wavelet
+    ${CMAKE_CURRENT_SOURCE_DIR}/util)
   target_link_libraries(mercury_kernels PRIVATE hwy)
 
   target_sources(${GROK_CORE_NAME} PRIVATE

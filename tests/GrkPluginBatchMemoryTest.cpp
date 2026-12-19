@@ -21,7 +21,7 @@
 namespace grk
 {
 // exported by libgrokj2k, the same transform grk_compress runs for apply_xyz_transform
-GRK_API bool applyXYZTransform(grk_image* image, uint8_t targetPrec);
+GRK_API bool applyXYZTransform(grk_image* image, float sourceGamma, uint8_t targetPrec);
 } // namespace grk
 
 namespace
@@ -47,6 +47,8 @@ constexpr int32_t kCinemaEncodeTolerance = 16;
 constexpr int32_t kTransformTolerance = 2;
 // the device inverse wavelet and the CPU's land within a code of each other
 constexpr int32_t kDeviceDecodeTolerance = 2;
+constexpr float kRec709Gamma = 2.2f;
+constexpr float kBt1886Gamma = 2.4f;
 // the same wavelet difference through the sRGB curve, which stretches it near black
 constexpr int kSrgb8ByteTolerance = 8;
 constexpr double kSrgb8ShareOverOneCode = 0.1;
@@ -412,7 +414,7 @@ void checkCinema()
   {
     auto frameIndex = (uint32_t)(entry.first - 1);
     auto expected = patternFrame(frameIndex, kPrecision);
-    if(!expected || !grk::applyXYZTransform(expected, kPrecision))
+    if(!expected || !grk::applyXYZTransform(expected, kRec709Gamma, kPrecision))
     {
       fail("cinema source frame allocation");
       if(expected)
@@ -435,12 +437,14 @@ void checkCinema()
 // a 16 bit RGB source encoded at 12 bits: the preprocess kernel runs the colour
 // transform, so submit hands the frame over untouched. Held against the host
 // transform, and against the host transform through the same encoder.
-void checkCinemaSource16()
+void checkCinemaSource16(float sourceGamma)
 {
-  std::printf("cinema 2K irreversible, xyz transform on device, 16 bit source, %ux%u, %u frames\n",
-              kWidth, kHeight, kNumFrames);
+  std::printf("cinema 2K irreversible, xyz transform on device, 16 bit source, source gamma %.1f, "
+              "%ux%u, %u frames\n",
+              sourceGamma, kWidth, kHeight, kNumFrames);
   grk_cparameters params;
   cinemaParameters(params);
+  params.xyz_source_gamma = sourceGamma;
 
   Collector deviceTransform;
   double seconds = 0;
@@ -461,6 +465,7 @@ void checkCinemaSource16()
   // to the host and leaves the encoder identical
   grk_cparameters hostParams;
   cinemaParameters(hostParams);
+  hostParams.xyz_source_gamma = sourceGamma;
   Collector hostTransform;
   double hostSeconds = 0;
   bool hostXyzOnDevice = false;
@@ -481,7 +486,7 @@ void checkCinemaSource16()
   {
     auto frameIndex = (uint32_t)(entry.first - 1);
     auto expected = patternFrame(frameIndex, kSourcePrecision16);
-    if(!expected || !grk::applyXYZTransform(expected, kPrecision))
+    if(!expected || !grk::applyXYZTransform(expected, sourceGamma, kPrecision))
     {
       fail("16 bit source frame allocation");
       if(expected)
@@ -541,6 +546,7 @@ struct YuvSource
   bool matrixIsExplicit;
   bool fullRange;
   uint8_t sourcePrec;
+  float xyzSourceGamma;
 };
 
 // the colour constants the plugin derives from the matrix and the range, so the
@@ -852,6 +858,7 @@ bool runReferenceBatch(const YuvSource& source, Collector& collector)
 {
   grk_cparameters params;
   yuvCinemaParameters(params);
+  params.xyz_source_gamma = source.xyzSourceGamma;
   bool xyzOnDevice = false;
   grk_plugin_batch_memory_info info = {};
   info.compress_parameters = &params;
@@ -896,6 +903,7 @@ bool runYuvBatch(const YuvSource& source, Collector& collector, double* seconds)
 {
   grk_cparameters params;
   yuvCinemaParameters(params);
+  params.xyz_source_gamma = source.xyzSourceGamma;
   grk_plugin_batch_memory_info info = {};
   info.compress_parameters = &params;
   info.width = kYuvWidth;
@@ -944,8 +952,13 @@ bool runYuvBatch(const YuvSource& source, Collector& collector, double* seconds)
 
 // the frames the determinism check runs twice: the 8 bit 4:2:0 pictures turned
 // into 16 bit RGB, which is what the reference batch encodes
-const YuvSource kDeterminismSource = {
-    "planar 8 bit 4:2:0, limited range, BT.709", GRK_SOURCE_YUV420P, GRK_YUV_BT709, true, false, 8};
+const YuvSource kDeterminismSource = {"planar 8 bit 4:2:0, limited range, BT.709",
+                                      GRK_SOURCE_YUV420P,
+                                      GRK_YUV_BT709,
+                                      true,
+                                      false,
+                                      8,
+                                      kRec709Gamma};
 
 // reports the frame identities whose two code streams differ, and how
 size_t countIdenticalStreams(const Collector& first, const Collector& second, const char* what)
@@ -2287,17 +2300,21 @@ int main()
   checkLossless();
   checkHTLossless();
   checkCinema();
-  checkCinemaSource16();
+  checkCinemaSource16(kRec709Gamma);
+  checkCinemaSource16(kBt1886Gamma);
   checkYuvProbe();
   checkYuvUnsupportedDepth();
   checkDeterminism();
   checkDecompressBetweenBatches();
-  static const YuvSource yuvSources[] = {{"planar 8 bit 4:2:0, limited range, BT.709",
-                                          GRK_SOURCE_YUV420P, GRK_YUV_BT709, true, false, 8},
-                                         {"planar 10 bit 4:2:2, limited range, BT.709",
-                                          GRK_SOURCE_YUV422P, GRK_YUV_BT709, true, false, 10},
-                                         {"planar 8 bit 4:2:0, limited range, BT.601 left unset",
-                                          GRK_SOURCE_YUV420P, GRK_YUV_BT601, false, false, 8}};
+  static const YuvSource yuvSources[] = {
+      {"planar 8 bit 4:2:0, limited range, BT.709", GRK_SOURCE_YUV420P, GRK_YUV_BT709, true, false,
+       8, kRec709Gamma},
+      {"planar 10 bit 4:2:2, limited range, BT.709", GRK_SOURCE_YUV422P, GRK_YUV_BT709, true, false,
+       10, kRec709Gamma},
+      {"planar 10 bit 4:2:2, limited range, BT.709, BT.1886 gamma", GRK_SOURCE_YUV422P,
+       GRK_YUV_BT709, true, false, 10, kBt1886Gamma},
+      {"planar 8 bit 4:2:0, limited range, BT.601 left unset", GRK_SOURCE_YUV420P, GRK_YUV_BT601,
+       false, false, 8, kRec709Gamma}};
   for(const auto& source : yuvSources)
     checkYuvSource(source);
   checkRgb48(true);

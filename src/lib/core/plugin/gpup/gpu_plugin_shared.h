@@ -368,6 +368,7 @@ typedef struct _gpup_compress_params
   bool verbose;
   bool sharedMemoryInterface;
   bool apply_xyz_transform;
+  float xyz_source_gamma;
 } gpup_compress_params;
 
 /* ═══════════════════════════════════════════════════════════════

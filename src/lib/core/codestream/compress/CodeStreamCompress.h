@@ -85,6 +85,7 @@ private:
   grk_data_type stripDataType_ = GRK_INT_32;
   std::vector<uint8_t> stripSourcePrecisions_;
   bool classicXyzPerStrip_ = false;
+  float xyzSourceGamma_ = 0.0f;
   std::unique_ptr<void, IccTransformFree> stripIccTransform_;
   uint32_t stripRowsPushed_ = 0;
   std::vector<std::vector<int32_t>> preprocessedStrip_;

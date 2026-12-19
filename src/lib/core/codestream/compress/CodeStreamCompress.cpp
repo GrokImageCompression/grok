@@ -233,7 +233,7 @@ bool CodeStreamCompress::preprocessStrip(int32_t* const* planes, uint32_t stride
   grk_image strip = {};
   strip.numcomps = image->numcomps;
   strip.comps = comps.data();
-  if(classicXyzPerStrip_ && !applyXYZTransform(&strip, image->comps[0].prec))
+  if(classicXyzPerStrip_ && !applyXYZTransform(&strip, xyzSourceGamma_, image->comps[0].prec))
     return false;
   for(uint16_t c = 0; c < image->numcomps; ++c)
   {
@@ -414,6 +414,13 @@ bool CodeStreamCompress::init(grk_cparameters* parameters, GrkImage* image)
 
   if(parameters->apply_xyz_transform)
   {
+    if(!(parameters->xyz_source_gamma > 0.0f))
+    {
+      grklog.error("XYZ transform: source gamma %f is not positive",
+                   (double)parameters->xyz_source_gamma);
+      return false;
+    }
+    xyzSourceGamma_ = parameters->xyz_source_gamma;
     // cinema profiles require 12-bit samples, so the transform emits 12 bits
     // whether the source is 8 or 16
     uint8_t xyzTargetPrec = xyzTargetPrecision(parameters->rsiz);
@@ -429,7 +436,7 @@ bool CodeStreamCompress::init(grk_cparameters* parameters, GrkImage* image)
       transformed = true;
     }
     if(!transformed && !stripInput_)
-      transformed = applyXYZTransform(image, xyzTargetPrec);
+      transformed = applyXYZTransform(image, xyzSourceGamma_, xyzTargetPrec);
     if(!transformed)
     {
       grklog.error("Failed to apply XYZ colour transform");

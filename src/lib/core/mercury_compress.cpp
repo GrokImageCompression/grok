@@ -242,7 +242,7 @@ bool CodeStreamCompress::selectMercuryEncode(const grk_cparameters* parameters)
     return true;
   for(uint16_t c = 0; c < headerImage_->numcomps; ++c)
     headerImage_->comps[c].prec = xyzSourcePrecision;
-  if(applyXYZTransform(headerImage_, cinemaPrecision))
+  if(applyXYZTransform(headerImage_, xyzSourceGamma_, cinemaPrecision))
     return true;
   grklog.error("Failed to apply XYZ colour transform");
   return false;
@@ -275,6 +275,7 @@ bool CodeStreamCompress::createMercuryEncoder(void)
   params.split_by_component = enc.enableTilePartGeneration_;
   params.write_plt = enc.writePlt_;
   params.xyz_source_precision = mercuryXyzSourcePrecision_.value_or(0);
+  params.xyz_source_gamma = xyzSourceGamma_;
   if(!localExecutor_)
     mercuryGlobalExecutor_ = TFSingleton::acquire();
   params.threads = (uint32_t)(localExecutor_ ? localNumThreads_ : TFSingleton::num_threads());

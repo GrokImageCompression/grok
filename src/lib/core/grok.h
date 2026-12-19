@@ -1888,12 +1888,18 @@ typedef struct _grk_cparameters
   /**
    * Apply Rec.709 RGB → DCI X'Y'Z' colour transform on the input image
    * before compression. Uses SIMD-accelerated pipeline:
-   *   1. Rec.709 OETF⁻¹ (gamma → linear)
+   *   1. raise to xyz_source_gamma (code value → linear light)
    *   2. 3×3 matrix (linear RGB → linear CIE XYZ, D65)
    *   3. DCI 2.6 gamma (linear → X'Y'Z')
    * Only applied to images with ≥3 components.
    */
   bool apply_xyz_transform;
+  /**
+   * Exponent that linearises the source code values for apply_xyz_transform:
+   * 2.2 for display Rec.709 (the default, matching libdcp's rec709_to_xyz) and
+   * 2.4 for BT.1886. Must be positive when apply_xyz_transform is set.
+   */
+  float xyz_source_gamma;
   bool cpu_only; /* compress on the CPU even when a plugin is loaded */
   bool strict_compression_ratios;
 } grk_cparameters;
@@ -1931,10 +1937,13 @@ GRK_API grk_data_type GRK_CALLCONV grk_compress_get_recommended_data_type(
  * Operates on planar int32 component buffers (comp[0..2].data).
  * Pixel values are interpreted as unsigned integers in [0, (1<<prec)-1].
  *
- * @param image  Image with ≥3 components. Only components 0,1,2 are modified.
- * @return true on success, false if image has <3 components.
+ * @param image         Image with ≥3 components. Only components 0,1,2 are modified.
+ * @param source_gamma  exponent that linearises the source code values, see
+ *                      grk_cparameters::xyz_source_gamma
+ * @return true on success, false if image has <3 components or source_gamma
+ *         is not positive.
  */
-GRK_API bool GRK_CALLCONV grk_apply_xyz_transform(grk_image* image);
+GRK_API bool GRK_CALLCONV grk_apply_xyz_transform(grk_image* image, float source_gamma);
 
 /**
  * @brief Creates and initializes a JPEG 2000 compressor.
@@ -2637,8 +2646,8 @@ typedef struct grk_plugin_batch_memory_info
  * ordinary grk_compress() call compresses on the CPU.
  *
  * When compress_parameters->apply_xyz_transform is set, the device runs the
- * Rec.709 RGB to DCI X'Y'Z' transform as part of its preprocess kernel for a
- * three component 16-bit source encoded at 12 bits, and the host transform
+ * Rec.709 RGB to DCI X'Y'Z' transform, with compress_parameters->xyz_source_gamma, as part of its
+ * preprocess kernel for a three component 16-bit source encoded at 12 bits, and the host transform
  * handles every other case. @p info.xyz_on_device, when given, says which one
  * this batch got, and grk_plugin_batch_memory_submit() takes frames at
  * @p info.source_prec either way.

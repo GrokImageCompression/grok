@@ -113,7 +113,8 @@ void mercury_hwy_forward_ict_16(const int16_t* red, const int16_t* green, const 
                                 int16_t* chroma_blue, int16_t* chroma_red, int samples);
 
 typedef struct MercuryXyzTables MercuryXyzTables;
-MercuryXyzTables* mercury_xyz_tables_new(uint32_t precision, uint32_t out_precision);
+MercuryXyzTables* mercury_xyz_tables_new(uint32_t precision, uint32_t out_precision,
+                                         float source_gamma);
 void mercury_xyz_tables_free(MercuryXyzTables* tables);
 
 /* grok's applyXYZTransform to `out_precision` bits, then the forward ICT */

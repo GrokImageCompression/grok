@@ -29,6 +29,7 @@
 
 #include "grok.h"
 #include "XYZTransform.h"
+#include "XYZTransformConstants.h"
 #include "Logger.h"
 
 HWY_BEFORE_NAMESPACE();
@@ -38,36 +39,19 @@ namespace HWY_NAMESPACE
 {
   namespace hn = hwy::HWY_NAMESPACE;
 
-  // ─── DCI companding coefficient (SMPTE 428-1) ───
-  // Peak white luminance 48 cd/m² mapped to XYZ encoding range of 52.37
-  static constexpr float DCI_COEFFICIENT = 48.0f / 52.37f;
-
-  // ─── Rec.709 linearization: simple gamma 2.2 (matches libdcp/dcpomatic) ───
-  static inline float rec709_to_linear(float v)
+  static inline float source_to_linear(float v, float sourceGamma)
   {
     if(v <= 0.0f)
       return 0.0f;
-    return std::pow(v, 2.2f);
+    return std::pow(v, sourceGamma);
   }
 
-  // ─── DCI 2.6 gamma: linear → X'Y'Z' ───
   static inline float linear_to_dci_gamma(float v)
   {
     if(v <= 0.0f)
       return 0.0f;
-    return std::pow(v, 1.0f / 2.6f);
+    return std::pow(v, 1.0f / XYZ_DCDM_GAMMA);
   }
-
-  // ─── Rec.709 → CIE XYZ matrix (D65 white point), pre-multiplied by DCI companding ───
-  static constexpr float M00 = 0.4124564f * DCI_COEFFICIENT;
-  static constexpr float M01 = 0.3575761f * DCI_COEFFICIENT;
-  static constexpr float M02 = 0.1804375f * DCI_COEFFICIENT;
-  static constexpr float M10 = 0.2126729f * DCI_COEFFICIENT;
-  static constexpr float M11 = 0.7151522f * DCI_COEFFICIENT;
-  static constexpr float M12 = 0.0721750f * DCI_COEFFICIENT;
-  static constexpr float M20 = 0.0193339f * DCI_COEFFICIENT;
-  static constexpr float M21 = 0.1191920f * DCI_COEFFICIENT;
-  static constexpr float M22 = 0.9503041f * DCI_COEFFICIENT;
 
   /**
    * SIMD-accelerated RGB → X'Y'Z' transform.
@@ -78,7 +62,8 @@ namespace HWY_NAMESPACE
    */
   static void Hwy_rgb_to_xyz(int32_t* HWY_RESTRICT rData, int32_t* HWY_RESTRICT gData,
                              int32_t* HWY_RESTRICT bData, uint32_t w, uint32_t h, uint32_t rStride,
-                             uint32_t gStride, uint32_t bStride, uint32_t prec, uint32_t outPrec)
+                             uint32_t gStride, uint32_t bStride, uint32_t prec, uint32_t outPrec,
+                             float sourceGamma)
   {
     const uint32_t maxVal = (1u << prec) - 1;
     const float scale = 1.0f / (float)maxVal;
@@ -88,7 +73,7 @@ namespace HWY_NAMESPACE
     const uint32_t lutSize = maxVal + 1;
     auto linLut = std::make_unique<float[]>(lutSize);
     for(uint32_t v = 0; v < lutSize; ++v)
-      linLut[v] = rec709_to_linear((float)v * scale);
+      linLut[v] = source_to_linear((float)v * scale, sourceGamma);
 
     // the gamma LUT is indexed at the deeper of the two precisions, so an
     // 8-bit source widened to 12 bits keeps the matrix output's resolution
@@ -125,9 +110,9 @@ namespace HWY_NAMESPACE
         float b = linLut[bv];
 
         // Matrix multiply (scalar — 9 FMAs)
-        float x = M00 * r + M01 * g + M02 * b;
-        float y = M10 * r + M11 * g + M12 * b;
-        float z = M20 * r + M21 * g + M22 * b;
+        float x = XYZ_M00 * r + XYZ_M01 * g + XYZ_M02 * b;
+        float y = XYZ_M10 * r + XYZ_M11 * g + XYZ_M12 * b;
+        float z = XYZ_M20 * r + XYZ_M21 * g + XYZ_M22 * b;
 
         // Gamma via LUT (quantize linear to output precision for indexing)
         auto quantize = [gammaLutMax, gammaScale](float v) -> uint32_t {
@@ -155,11 +140,17 @@ namespace grk
 
 HWY_EXPORT(Hwy_rgb_to_xyz);
 
-bool applyXYZTransform(grk_image* image, uint8_t targetPrec)
+bool applyXYZTransform(grk_image* image, float sourceGamma, uint8_t targetPrec)
 {
   if(!image || image->numcomps < 3)
   {
     grklog.error("XYZ transform requires an image with at least 3 components");
+    return false;
+  }
+
+  if(!(sourceGamma > 0.0f))
+  {
+    grklog.error("XYZ transform: source gamma %f is not positive", (double)sourceGamma);
     return false;
   }
 
@@ -192,7 +183,7 @@ bool applyXYZTransform(grk_image* image, uint8_t targetPrec)
 
   HWY_DYNAMIC_DISPATCH(Hwy_rgb_to_xyz)
   ((int32_t*)compR.data, (int32_t*)compG.data, (int32_t*)compB.data, w, h, compR.stride,
-   compG.stride, compB.stride, prec, outPrec);
+   compG.stride, compB.stride, prec, outPrec, sourceGamma);
 
   // Update colour space to XYZ
   image->color_space = GRK_CLRSPC_CUSTOM_CIE;

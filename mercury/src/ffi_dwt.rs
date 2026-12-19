@@ -170,7 +170,11 @@ unsafe extern "C" {
         numbps: *mut i32,
     ) -> i32;
 
-    pub fn mercury_xyz_tables_new(precision: u32, out_precision: u32) -> *mut MercuryXyzTables;
+    pub fn mercury_xyz_tables_new(
+        precision: u32,
+        out_precision: u32,
+        source_gamma: f32,
+    ) -> *mut MercuryXyzTables;
 
     pub fn mercury_xyz_tables_free(tables: *mut MercuryXyzTables);
 

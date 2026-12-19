@@ -397,6 +397,8 @@ typedef struct MercuryEncodeParams
   bool write_plt;
   /* 0 for no XYZ conversion */
   uint32_t xyz_source_precision;
+  /* exponent that linearises the RGB source, read when xyz_source_precision is set */
+  float xyz_source_gamma;
   /* 0 for every core */
   uint32_t threads;
   /* every parallel step of the encode runs on the passes submitted here */

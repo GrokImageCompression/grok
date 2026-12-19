@@ -30,7 +30,7 @@ namespace grk
  *
  * Transform pipeline per pixel:
  *   1. Normalize to [0,1]
- *   2. Rec.709 OETF⁻¹ (gamma → linear)
+ *   2. raise to sourceGamma (code value → linear light)
  *   3. 3×3 matrix (linear Rec.709 RGB → linear CIE XYZ, D65 white point)
  *   4. DCI 2.6 gamma (linear → X'Y'Z')
  *   5. Quantize to [0, (1<<targetPrec)-1] and update component precision
@@ -39,14 +39,17 @@ namespace grk
  * (with optional LUT acceleration for common precisions).
  *
  * @param image       Image with ≥3 components. Only components 0,1,2 are modified.
+ * @param sourceGamma Exponent that linearises the source code values, 2.2 for
+ *                    display Rec.709 and 2.4 for BT.1886. Must be positive.
  * @param targetPrec  Output precision. 0 keeps the input precision. Any other
  *                    value is what the output is quantized to, whether the
  *                    source is deeper or shallower: linearization always runs
  *                    at the source precision, so a 16-bit source loses nothing
  *                    before the quantization and an 8-bit one is widened.
- * @return true on success, false if image has <3 components.
+ * @return true on success, false if image has <3 components or sourceGamma is
+ *         not positive.
  */
-GRK_API bool applyXYZTransform(grk_image* image, uint8_t targetPrec = 0);
+GRK_API bool applyXYZTransform(grk_image* image, float sourceGamma, uint8_t targetPrec = 0);
 
 /**
  * Output precision the transform emits for a code stream declaring `rsiz`:

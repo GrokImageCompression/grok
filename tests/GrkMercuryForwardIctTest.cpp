@@ -25,11 +25,12 @@
 
 namespace grk
 {
-bool applyXYZTransform(grk_image* image, uint8_t targetPrec);
+bool applyXYZTransform(grk_image* image, float sourceGamma, uint8_t targetPrec);
 }
 
 struct MercuryXyzTables;
-extern "C" MercuryXyzTables* mercury_xyz_tables_new(uint32_t precision, uint32_t out_precision);
+extern "C" MercuryXyzTables* mercury_xyz_tables_new(uint32_t precision, uint32_t out_precision,
+                                                    float source_gamma);
 extern "C" void mercury_xyz_tables_free(MercuryXyzTables* tables);
 extern "C" void mercury_hwy_forward_xyz_ict(const MercuryXyzTables* tables, const int32_t* red,
                                             const int32_t* green, const int32_t* blue,
@@ -53,6 +54,8 @@ const size_t RANDOM_ROW_WIDTH = 4096;
 const uint32_t TAIL_WIDTHS = 67;
 const uint8_t CINEMA_PRECISION = 12;
 const uint8_t SOURCE_PRECISIONS[] = {16, 12, 8};
+// display Rec.709 and BT.1886
+const float SOURCE_GAMMAS[] = {2.2f, 2.4f};
 
 uint64_t nextRandom(uint64_t& state)
 {
@@ -77,7 +80,8 @@ struct AlignedPlane
 
 // one row: mercury's kernel against classic's loop, every float compared bit for bit
 bool rowMatches(const int32_t* red, const int32_t* green, const int32_t* blue, size_t width,
-                const MercuryXyzTables* xyzTables = nullptr, uint8_t sourcePrecision = 0)
+                const MercuryXyzTables* xyzTables = nullptr, uint8_t sourcePrecision = 0,
+                float sourceGamma = 0.0f)
 {
   size_t padded = (width + VECTOR_SAMPLES - 1) / VECTOR_SAMPLES * VECTOR_SAMPLES;
   AlignedPlane classic[3] = {AlignedPlane(padded), AlignedPlane(padded), AlignedPlane(padded)};
@@ -98,7 +102,7 @@ bool rowMatches(const int32_t* red, const int32_t* green, const int32_t* blue, s
     auto image = grk_image_new(3, comps, GRK_CLRSPC_SRGB, true);
     for(int c = 0; c < 3; ++c)
       std::memcpy(image->comps[c].data, classic[c].data, width * 4);
-    bool transformed = grk::applyXYZTransform(image, CINEMA_PRECISION);
+    bool transformed = grk::applyXYZTransform(image, sourceGamma, CINEMA_PRECISION);
     for(int c = 0; c < 3; ++c)
       std::memcpy(classic[c].data, image->comps[c].data, width * 4);
     grk_object_unref(&image->obj);
@@ -169,38 +173,42 @@ int main(void)
 
   grk_initialize(nullptr, 1, nullptr);
   size_t xyzRows = 0;
-  for(uint8_t precision : SOURCE_PRECISIONS)
+  for(float gamma : SOURCE_GAMMAS)
   {
-    auto tables = mercury_xyz_tables_new(precision, CINEMA_PRECISION);
-    const int32_t maxValue = (1 << precision) - 1;
-    for(size_t row = 0; row < RANDOM_ROWS; ++row)
+    for(uint8_t precision : SOURCE_PRECISIONS)
     {
-      for(size_t x = 0; x < RANDOM_ROW_WIDTH; ++x)
+      auto tables = mercury_xyz_tables_new(precision, CINEMA_PRECISION, gamma);
+      const int32_t maxValue = (1 << precision) - 1;
+      for(size_t row = 0; row < RANDOM_ROWS; ++row)
       {
-        red[x] = (int32_t)(nextRandom(state) % (maxValue + 1));
-        green[x] = (int32_t)(nextRandom(state) % (maxValue + 1));
-        blue[x] = (int32_t)(nextRandom(state) % (maxValue + 1));
+        for(size_t x = 0; x < RANDOM_ROW_WIDTH; ++x)
+        {
+          red[x] = (int32_t)(nextRandom(state) % (maxValue + 1));
+          green[x] = (int32_t)(nextRandom(state) % (maxValue + 1));
+          blue[x] = (int32_t)(nextRandom(state) % (maxValue + 1));
+        }
+        if(!rowMatches(red.data(), green.data(), blue.data(), RANDOM_ROW_WIDTH, tables, precision,
+                       gamma))
+          return EXIT_FAILURE;
+        ++xyzRows;
       }
-      if(!rowMatches(red.data(), green.data(), blue.data(), RANDOM_ROW_WIDTH, tables, precision))
-        return EXIT_FAILURE;
-      ++xyzRows;
-    }
-    // out of range samples clamp like classic's unsigned read
-    const int32_t xyzExtremes[] = {0, 1, maxValue / 2, maxValue, -1};
-    for(uint32_t width = 1; width <= TAIL_WIDTHS; ++width)
-    {
-      for(size_t x = 0; x < width; ++x)
+      // out of range samples clamp like classic's unsigned read
+      const int32_t xyzExtremes[] = {0, 1, maxValue / 2, maxValue, -1};
+      for(uint32_t width = 1; width <= TAIL_WIDTHS; ++width)
       {
-        size_t pick = x + width;
-        red[x] = xyzExtremes[pick % 5];
-        green[x] = xyzExtremes[(pick / 5) % 5];
-        blue[x] = xyzExtremes[(pick / 25) % 5];
+        for(size_t x = 0; x < width; ++x)
+        {
+          size_t pick = x + width;
+          red[x] = xyzExtremes[pick % 5];
+          green[x] = xyzExtremes[(pick / 5) % 5];
+          blue[x] = xyzExtremes[(pick / 25) % 5];
+        }
+        if(!rowMatches(red.data(), green.data(), blue.data(), width, tables, precision, gamma))
+          return EXIT_FAILURE;
+        ++xyzRows;
       }
-      if(!rowMatches(red.data(), green.data(), blue.data(), width, tables, precision))
-        return EXIT_FAILURE;
-      ++xyzRows;
+      mercury_xyz_tables_free(tables);
     }
-    mercury_xyz_tables_free(tables);
   }
   printf("forward XYZ and ICT identical on %zu rows\n", xyzRows);
   grk_deinitialize();

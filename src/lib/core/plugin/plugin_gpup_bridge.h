@@ -79,6 +79,7 @@ inline void grk_to_gpup_compress_params(const grk_cparameters* src, gpup_compres
   dst->verbose = false;
   dst->sharedMemoryInterface = src->shared_memory_interface;
   dst->apply_xyz_transform = src->apply_xyz_transform;
+  dst->xyz_source_gamma = src->xyz_source_gamma;
 }
 
 /* ── grk_decompress_parameters → gpup_decompress_params ─────── */
