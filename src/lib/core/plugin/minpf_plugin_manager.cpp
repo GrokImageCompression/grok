@@ -54,8 +54,12 @@ int32_t minpf_register_object(const char* id, const minpf_register_params* param
     return -1;
 
   v = pluginManager->platformServices.version;
-  if(v.major != params->version.major)
+  if(v.major != params->version.major || v.minor != params->version.minor)
+  {
+    fprintf(stderr, "[plugin] Plugin '%s' was built for grok %d.%d, this is grok %d.%d\n", id,
+            params->version.major, params->version.minor, v.major, v.minor);
     return -1;
+  }
 
   // check if plugin is already registered
   if(pluginManager->plugins->find(id) != pluginManager->plugins->end())
@@ -85,8 +89,8 @@ void minpf_initialize_plugin_manager(minpf_plugin_manager* manager)
 {
   if(!manager)
     return;
-  manager->platformServices.version.major = 1;
-  manager->platformServices.version.minor = 0;
+  manager->platformServices.version.major = GRK_VERSION_MAJOR;
+  manager->platformServices.version.minor = GRK_VERSION_MINOR;
   manager->platformServices.invokeService = nullptr;
   manager->platformServices.registerObject = minpf_register_object;
 
