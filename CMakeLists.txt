@@ -16,7 +16,7 @@
 cmake_minimum_required(VERSION 3.21)
 
 project(GROK
-  VERSION 22.0.0
+  VERSION 22.1.0
   LANGUAGES C CXX)
 
 #######################################
