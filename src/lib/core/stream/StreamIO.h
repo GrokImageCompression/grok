@@ -68,14 +68,14 @@ void grk_read(const uint8_t* src, TYPE* value, uint32_t numBytes)
 template<typename TYPE>
 void grk_read(uint8_t** src, uint32_t* bytesRemaining, TYPE* value, uint32_t numBytes)
 {
-  grk_read(*src, value, numBytes);
-  *src += numBytes;
   if(bytesRemaining)
   {
     if(*bytesRemaining < numBytes)
       throw std::runtime_error("grk_read: not enough bytes to read data");
     *bytesRemaining -= numBytes;
   }
+  grk_read(*src, value, numBytes);
+  *src += numBytes;
 }
 
 template<typename TYPE>
@@ -93,14 +93,7 @@ void grk_read(const uint8_t* dest, TYPE* value)
 template<typename TYPE>
 void grk_read(uint8_t** dest, uint32_t* bytesRemaining, TYPE* value)
 {
-  grk_read<TYPE>(*dest, value, sizeof(TYPE));
-  *dest += sizeof(TYPE);
-  if(bytesRemaining)
-  {
-    if(*bytesRemaining < sizeof(TYPE))
-      throw std::runtime_error("grk_read: not enough bytes to read data");
-    *bytesRemaining -= (uint32_t)sizeof(TYPE);
-  }
+  grk_read(dest, bytesRemaining, value, (uint32_t)sizeof(TYPE));
 }
 
 template<typename TYPE>

@@ -22,6 +22,14 @@
 #include <string>
 #include <filesystem>
 #include <vector>
+#include <stdexcept>
+
+#ifdef _WIN32
+#include <windows.h>
+#else
+#include <sys/mman.h>
+#include <unistd.h>
+#endif
 
 #include "grok.h"
 #include "spdlog/spdlog.h"
@@ -529,6 +537,128 @@ static int testMJ2TrackBoxBeforeTkhd(const std::string& tmpDir)
   return 0;
 }
 
+class GuardedBuffer
+{
+public:
+  explicit GuardedBuffer(const std::vector<uint8_t>& bytes) : size_(bytes.size())
+  {
+#ifdef _WIN32
+    SYSTEM_INFO info;
+    GetSystemInfo(&info);
+    pageBytes_ = info.dwPageSize;
+#else
+    pageBytes_ = (size_t)sysconf(_SC_PAGESIZE);
+#endif
+    const size_t dataBytes = (size_ + pageBytes_ - 1) / pageBytes_ * pageBytes_;
+    totalBytes_ = dataBytes + pageBytes_;
+#ifdef _WIN32
+    base_ = (uint8_t*)VirtualAlloc(nullptr, totalBytes_, MEM_COMMIT | MEM_RESERVE, PAGE_READWRITE);
+    DWORD previous;
+    if(!base_ || !VirtualProtect(base_ + dataBytes, pageBytes_, PAGE_NOACCESS, &previous))
+      throw std::runtime_error("guard page setup failed");
+#else
+    void* mapped =
+        mmap(nullptr, totalBytes_, PROT_READ | PROT_WRITE, MAP_PRIVATE | MAP_ANONYMOUS, -1, 0);
+    if(mapped == MAP_FAILED)
+      throw std::runtime_error("guard page setup failed");
+    base_ = (uint8_t*)mapped;
+    if(mprotect(base_ + dataBytes, pageBytes_, PROT_NONE) != 0)
+      throw std::runtime_error("guard page setup failed");
+#endif
+    // reads past the last byte fault on the inaccessible page
+    data_ = base_ + dataBytes - size_;
+    memcpy(data_, bytes.data(), size_);
+  }
+  ~GuardedBuffer()
+  {
+#ifdef _WIN32
+    VirtualFree(base_, 0, MEM_RELEASE);
+#else
+    munmap(base_, totalBytes_);
+#endif
+  }
+  GuardedBuffer(const GuardedBuffer&) = delete;
+  GuardedBuffer& operator=(const GuardedBuffer&) = delete;
+  uint8_t* data() const
+  {
+    return data_;
+  }
+  size_t size() const
+  {
+    return size_;
+  }
+
+private:
+  size_t size_;
+  size_t pageBytes_ = 0;
+  size_t totalBytes_ = 0;
+  uint8_t* base_ = nullptr;
+  uint8_t* data_ = nullptr;
+};
+
+static void appendUint32(std::vector<uint8_t>& out, uint32_t value)
+{
+  for(int shift = 24; shift >= 0; shift -= 8)
+    out.push_back(static_cast<uint8_t>(value >> shift));
+}
+
+static int testMJ2ShortUrlBox()
+{
+  spdlog::info("=== Test: MJ2 short url box ===");
+
+  static constexpr size_t kTkhdPayloadSize = 84;
+  std::vector<uint8_t> tkhd(kTkhdPayloadSize, 0);
+  tkhd[3] = 1;
+  tkhd[15] = 1;
+  tkhd[79] = 16;
+  tkhd[83] = 16;
+
+  std::vector<uint8_t> dref;
+  appendUint32(dref, 0);
+  appendUint32(dref, 1);
+  appendUint32(dref, 8);
+  dref.insert(dref.end(), {'u', 'r', 'l', ' '});
+  appendUint32(dref, 0);
+
+  std::vector<uint8_t> dinf, minf, mdia, trak, moov;
+  appendBox(dinf, "dref", dref);
+  appendBox(minf, "dinf", dinf);
+  appendBox(mdia, "minf", minf);
+  appendBox(trak, "tkhd", tkhd);
+  appendBox(trak, "mdia", mdia);
+  appendBox(moov, "trak", trak);
+
+  std::vector<uint8_t> stream;
+  appendBox(stream, "jP  ", {0x0d, 0x0a, 0x87, 0x0a});
+  std::vector<uint8_t> ftyp{'m', 'j', 'p', '2', 0, 0, 0, 0};
+  appendBox(stream, "ftyp", ftyp);
+  appendBox(stream, "moov", moov);
+
+  GuardedBuffer buffer(stream);
+  grk_stream_params streamParams{};
+  streamParams.buf = buffer.data();
+  streamParams.buf_len = buffer.size();
+  grk_decompress_parameters dparams{};
+  auto* codec = grk_decompress_init(&streamParams, &dparams);
+  if(!codec)
+  {
+    spdlog::error("Failed to init decompressor for short url box stream");
+    return 1;
+  }
+
+  grk_header_info headerInfo{};
+  bool headerRead = grk_decompress_read_header(codec, &headerInfo);
+  grk_object_unref(codec);
+  if(headerRead)
+  {
+    spdlog::error("short url box: header read should fail");
+    return 1;
+  }
+
+  spdlog::info("MJ2 short url box: PASSED");
+  return 0;
+}
+
 //==============================================================================
 // Entry point
 //==============================================================================
@@ -544,6 +674,7 @@ int GrkMJ2Test::main([[maybe_unused]] int argc, [[maybe_unused]] char** argv)
   failures += testMJ2RGBRoundTrip(tmpDir.string());
   failures += testMJ2SingleFrame(tmpDir.string());
   failures += testMJ2TrackBoxBeforeTkhd(tmpDir.string());
+  failures += testMJ2ShortUrlBox();
 
   // Clean up temp files
   std::filesystem::remove_all(tmpDir);
