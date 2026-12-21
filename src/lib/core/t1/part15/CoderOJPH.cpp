@@ -17,6 +17,7 @@
 
 #include "hwy/targets.h"
 #include "simd.h"
+#include "coding/ojph_block_common.h"
 #include "coding/ojph_block_decoder.h"
 #include "HTBlockDecoder.h"
 #include "coding/ojph_block_encoder.h"
@@ -39,6 +40,7 @@ using encode_cb_t = void (*)(uint32_t*, uint32_t, uint32_t, uint32_t, uint32_t, 
 
 static decode_cb_t dispatch_decoder()
 {
+  grk::t1::ojph::local::initialize_block_decoder_tables();
 #if defined(OJPH_ARCH_X86_64) || defined(OJPH_ARCH_I386)
   if(hwy::SupportedTargets() & HWY_AVX2)
     return grk::t1::ht::local::ht_decode_codeblock_avx2;
@@ -67,8 +69,17 @@ static encode_cb_t dispatch_encoder()
   return ojph_encode_codeblock32;
 }
 
-static decode_cb_t g_decode_cb = dispatch_decoder();
-static encode_cb_t g_encode_cb = dispatch_encoder();
+static decode_cb_t decoder()
+{
+  static const decode_cb_t decode = dispatch_decoder();
+  return decode;
+}
+
+static encode_cb_t encoder()
+{
+  static const encode_cb_t encode = dispatch_encoder();
+  return encode;
+}
 
 namespace grk::t1::ojph
 {
@@ -187,7 +198,7 @@ bool T1OJPH::compress(CompressBlockExec* block)
   uint16_t h = (uint16_t)cblk->height();
 
   uint32_t pass_length[2] = {0, 0};
-  g_encode_cb((uint32_t*)unencoded_data, block->k_msbs, 1, w, h, w, pass_length, codedBytes_);
+  encoder()((uint32_t*)unencoded_data, block->k_msbs, 1, w, h, w, pass_length, codedBytes_);
 
   auto pass = cblk->allocatePasses(1);
   pass->len_ = (uint16_t)pass_length[0];
@@ -236,7 +247,7 @@ bool T1OJPH::decompress(DecompressBlockExec* block)
       layout.refinement->copyDataChunksToContiguous(actual_coded_data + cleanupLength);
     memset(actual_coded_data + totalLength, 0, grk_cblk_dec_compressed_data_pad_ht);
     bool stripeCausal = (block->cblk_sty & GRK_CBLKSTY_VSC) != 0;
-    bool rc = g_decode_cb(actual_coded_data, (uint32_t*)unencoded_data, block->k_msbs, numPasses,
+    bool rc = decoder()(actual_coded_data, (uint32_t*)unencoded_data, block->k_msbs, numPasses,
                           (uint32_t)cleanupLength, (uint32_t)refinementLength, cblk->width(),
                           cblk->height(), stride, stripeCausal);
     if(!rc)

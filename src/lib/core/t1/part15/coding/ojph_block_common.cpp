@@ -415,23 +415,12 @@ namespace grk::t1::ojph {
       return true;
     }
 
-    //************************************************************************/
-    /** @ingroup vlc_decoding_tables_grp
-     *  @brief Initializes VLC tables vlc_tbl0 and vlc_tbl1
-     */
-    static bool vlc_tables_initialized = vlc_init_tables();
-
-    //************************************************************************/
-    /** @ingroup uvlc_decoding_tables_grp
-     *  @brief Initializes UVLC tables uvlc_tbl0 and uvlc_tbl1
-     */
-    static bool uvlc_tables_initialized = uvlc_init_tables();
-
-    //************************************************************************/
-    /** @ingroup uvlc_decoding_tables_grp
-     *  @brief Initializes wide UVLC table uvlc_tbl1_wide
-     */
-    static bool uvlc_wide_initialized = uvlc_init_wide_table();
+    bool initialize_block_decoder_tables()
+    {
+      static const bool initialized =
+          vlc_init_tables() && uvlc_init_tables() && uvlc_init_wide_table();
+      return initialized;
+    }
 
   } // !namespace local
 } // !namespace grk::t1::ojph

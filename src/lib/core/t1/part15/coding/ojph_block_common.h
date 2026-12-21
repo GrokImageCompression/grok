@@ -48,5 +48,7 @@ namespace grk::t1::ojph{
     extern ui16 uvlc_tbl1[256];
     extern ui32 uvlc_tbl1_wide[4096];
     extern ui8 uvlc_bias[256+64];
+
+    bool initialize_block_decoder_tables();
   } // !namespace local
 } // !namespace grk::t1::ojph
