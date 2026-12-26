@@ -175,21 +175,21 @@ bool PLMarker::readPLM(uint8_t* headerData, uint16_t headerSize)
   {
     // 1. read Nplm
     uint8_t Nplm = *headerData++;
-    uint16_t tilePartPacketInfoLength = (uint16_t)Nplm + 1;
-    if(headerSize < tilePartPacketInfoLength)
+    --headerSize;
+    if(headerSize < Nplm)
     {
       grklog.warn("Malformed PLM marker segment: length of tile part packet info "
                   "%d is greater than available bytes %d. Ignoring PLM",
-                  tilePartPacketInfoLength, headerSize);
+                  Nplm, headerSize);
       clearMarkers();
       return true;
     }
     // 2. push packets for nth tile part into current raw marker
-    addNewMarker(headerData, tilePartPacketInfoLength, -1);
+    addNewMarker(headerData, Nplm, -1);
     hasAddedMarkers = true;
 
     // 3. advance src buffer
-    headerSize = (uint16_t)(headerSize - tilePartPacketInfoLength);
+    headerSize = (uint16_t)(headerSize - Nplm);
     headerData += Nplm;
   }
   // If no markers were added (degenerate case with only Zplm), clean up empty vector
