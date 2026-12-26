@@ -707,7 +707,6 @@ void GrkImage::apply_channel_definition()
       continue;
     }
     uint16_t channel = channelToComponent[info[i].channel];
-    info[i].channel = channel;
     comps[channel].type = (GRK_CHANNEL_TYPE)info[i].typ;
 
     // no need to do anything further if this is not a colour channel,

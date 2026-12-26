@@ -269,31 +269,21 @@ bool FileFormatJP2Decompress::decompress(grk_plugin_tile* tile)
 }
 bool FileFormatJP2Decompress::postProcess(GrkImage* img)
 {
-  // apply channel definitions
   auto clr = getColour();
-  if(clr->channel_definition)
+  bool hasPalette = clr->palette && clr->palette->component_mapping;
+  if(clr->channel_definition && !hasPalette)
   {
     auto info = clr->channel_definition->descriptions;
     uint16_t n = clr->channel_definition->num_channel_descriptions;
-    bool hasPalette = clr->palette && clr->palette->component_mapping;
-
     for(uint16_t i = 0; i < n; ++i)
     {
       uint16_t channel = info[i].channel;
       if(channel >= img->numcomps)
       {
-        // Without a palette this is a hard error; with a palette the cdef
-        // channel may reference a palette channel that is not a materialized
-        // image component, so skip rather than writing out of bounds.
-        if(!hasPalette)
-        {
-          grklog.error("channel definition: channel=%u must be strictly less than numcomps=%u",
-                       channel, img->numcomps);
-          return false;
-        }
-        continue;
+        grklog.error("channel definition: channel=%u must be strictly less than numcomps=%u",
+                     channel, img->numcomps);
+        return false;
       }
-      img->comps[channel].type = (GRK_CHANNEL_TYPE)info[i].typ;
     }
   }
   return true;

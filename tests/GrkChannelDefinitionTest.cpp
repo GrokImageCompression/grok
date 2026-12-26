@@ -40,7 +40,7 @@ void countWarning(const char*, void*)
 
 void discardLog(const char*, void*) {}
 
-std::vector<uint8_t> compressJp2()
+std::vector<uint8_t> compressJp2(uint32_t tileSize)
 {
   grk_image_comp components[kNumComps] = {};
   for(auto& component : components)
@@ -66,6 +66,9 @@ std::vector<uint8_t> compressJp2()
   grk_cparameters params;
   grk_compress_set_default_params(&params);
   params.cod_format = GRK_FMT_JP2;
+  params.tile_size_on = true;
+  params.t_width = tileSize;
+  params.t_height = tileSize;
   std::vector<uint8_t> file(1 << 16);
   grk_stream_params stream = {};
   stream.buf = file.data();
@@ -133,7 +136,7 @@ std::vector<uint8_t>
   std::vector<grk_channel_description> descriptions;
   for(size_t i = 0; i < count; ++i)
     descriptions.push_back(descriptionAt((uint16_t)i));
-  return insertChannelDefinition(compressJp2(), descriptions);
+  return insertChannelDefinition(compressJp2(kSize), descriptions);
 }
 
 grk_object* readHeader(std::vector<uint8_t>& file)
@@ -158,27 +161,43 @@ bool headerIsRead(std::vector<uint8_t>& file)
   return isRead;
 }
 
-bool decodesTo(std::vector<uint8_t>& file, const std::vector<int32_t>& expected)
+struct ExpectedComponent
 {
-  auto codec = readHeader(file);
-  if(!codec || !grk_decompress(codec, nullptr))
+  int32_t sample;
+  GRK_CHANNEL_TYPE type;
+};
+
+bool componentsMatch(const grk_image* image, const std::vector<ExpectedComponent>& expected)
+{
+  if(!image || image->numcomps != expected.size())
   {
-    fprintf(stderr, "decode failed\n");
-    grk_object_unref(codec);
+    fprintf(stderr, "image is missing or has the wrong number of components\n");
     return false;
   }
-  auto image = grk_decompress_get_image(codec);
-  bool matches = image && image->numcomps == expected.size();
-  for(uint16_t compno = 0; matches && compno < image->numcomps; ++compno)
+  for(uint16_t compno = 0; compno < image->numcomps; ++compno)
   {
     const auto& comp = image->comps[compno];
-    int32_t sample = comp.data_type == GRK_INT_16 ? *(int16_t*)comp.data : *(int32_t*)comp.data;
-    if(sample != expected[compno])
+    if(!comp.data)
     {
-      fprintf(stderr, "component %u is %d, expected %d\n", compno, sample, expected[compno]);
-      matches = false;
+      fprintf(stderr, "component %u has no samples\n", compno);
+      return false;
+    }
+    int32_t sample = comp.data_type == GRK_INT_16 ? *(int16_t*)comp.data : *(int32_t*)comp.data;
+    if(sample != expected[compno].sample || comp.type != expected[compno].type)
+    {
+      fprintf(stderr, "component %u is %d with type %d, expected %d with type %d\n", compno, sample,
+              (int)comp.type, expected[compno].sample, (int)expected[compno].type);
+      return false;
     }
   }
+  return true;
+}
+
+bool decodesTo(std::vector<uint8_t>& file, const std::vector<ExpectedComponent>& expected)
+{
+  auto codec = readHeader(file);
+  bool matches = codec && grk_decompress(codec, nullptr) &&
+                 componentsMatch(grk_decompress_get_image(codec), expected);
   grk_object_unref(codec);
   return matches;
 }
@@ -188,8 +207,39 @@ bool componentsFollowAssociations()
   const std::vector<grk_channel_description> descriptions = {{0, GRK_CHANNEL_TYPE_COLOUR, 2},
                                                              {1, GRK_CHANNEL_TYPE_COLOUR, 3},
                                                              {2, GRK_CHANNEL_TYPE_COLOUR, 1}};
-  auto file = insertChannelDefinition(compressJp2(), descriptions);
-  return decodesTo(file, {kSamples[2], kSamples[0], kSamples[1]});
+  auto file = insertChannelDefinition(compressJp2(kSize), descriptions);
+  return decodesTo(file, {{kSamples[2], GRK_CHANNEL_TYPE_COLOUR},
+                          {kSamples[0], GRK_CHANNEL_TYPE_COLOUR},
+                          {kSamples[1], GRK_CHANNEL_TYPE_COLOUR}});
+}
+
+bool alphaTypeMovesWithAlphaSamples()
+{
+  const std::vector<grk_channel_description> descriptions = {{0, GRK_CHANNEL_TYPE_OPACITY, 0},
+                                                             {1, GRK_CHANNEL_TYPE_COLOUR, 1},
+                                                             {2, GRK_CHANNEL_TYPE_COLOUR, 2}};
+  auto file = insertChannelDefinition(compressJp2(kSize), descriptions);
+  return decodesTo(file, {{kSamples[1], GRK_CHANNEL_TYPE_COLOUR},
+                          {kSamples[2], GRK_CHANNEL_TYPE_COLOUR},
+                          {kSamples[0], GRK_CHANNEL_TYPE_OPACITY}});
+}
+
+bool everyTileFollowsAssociations()
+{
+  const std::vector<grk_channel_description> descriptions = {{0, GRK_CHANNEL_TYPE_COLOUR, 2},
+                                                             {1, GRK_CHANNEL_TYPE_COLOUR, 1},
+                                                             {2, GRK_CHANNEL_TYPE_COLOUR, 3}};
+  auto file = insertChannelDefinition(compressJp2(kSize / 2), descriptions);
+  auto codec = readHeader(file);
+  bool matches = codec != nullptr;
+  for(uint16_t tileIndex = 0; matches && tileIndex < 4; ++tileIndex)
+    matches = grk_decompress_tile(codec, tileIndex) &&
+              componentsMatch(grk_decompress_get_tile_image(codec, tileIndex, true),
+                              {{kSamples[1], GRK_CHANNEL_TYPE_COLOUR},
+                               {kSamples[0], GRK_CHANNEL_TYPE_COLOUR},
+                               {kSamples[2], GRK_CHANNEL_TYPE_COLOUR}});
+  grk_object_unref(codec);
+  return matches;
 }
 
 bool conflictingTypesAreRejected()
@@ -198,7 +248,7 @@ bool conflictingTypesAreRejected()
                                                              {1, GRK_CHANNEL_TYPE_COLOUR, 2},
                                                              {2, GRK_CHANNEL_TYPE_COLOUR, 3},
                                                              {0, GRK_CHANNEL_TYPE_OPACITY, 0}};
-  auto file = insertChannelDefinition(compressJp2(), descriptions);
+  auto file = insertChannelDefinition(compressJp2(kSize), descriptions);
   return !headerIsRead(file);
 }
 
@@ -206,7 +256,7 @@ bool missingChannelIsRejected()
 {
   const std::vector<grk_channel_description> descriptions = {{0, GRK_CHANNEL_TYPE_COLOUR, 1},
                                                              {2, GRK_CHANNEL_TYPE_COLOUR, 3}};
-  auto file = insertChannelDefinition(compressJp2(), descriptions);
+  auto file = insertChannelDefinition(compressJp2(kSize), descriptions);
   return !headerIsRead(file);
 }
 
@@ -243,7 +293,9 @@ bool repeatedSwapsDecodeInTime()
   });
   for(uint32_t repeat = 0; repeat < 100; ++repeat)
   {
-    if(!decodesTo(file, {kSamples[1], kSamples[0], kSamples[2]}))
+    if(!decodesTo(file, {{kSamples[1], GRK_CHANNEL_TYPE_COLOUR},
+                         {kSamples[0], GRK_CHANNEL_TYPE_COLOUR},
+                         {kSamples[2], GRK_CHANNEL_TYPE_COLOUR}}))
       return false;
   }
   return true;
@@ -257,6 +309,8 @@ struct TestCase
 
 constexpr TestCase kTestCases[] = {
     {"components_follow_associations", componentsFollowAssociations},
+    {"alpha_type_moves_with_alpha_samples", alphaTypeMovesWithAlphaSamples},
+    {"every_tile_follows_associations", everyTileFollowsAssociations},
     {"conflicting_types_are_rejected", conflictingTypesAreRejected},
     {"missing_channel_is_rejected", missingChannelIsRejected},
     {"shared_pair_warns_once_per_channel", sharedPairWarnsOncePerChannel},

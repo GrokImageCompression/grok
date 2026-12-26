@@ -748,6 +748,8 @@ add_executable(grk_channel_definition_test GrkChannelDefinitionTest.cpp)
 target_link_libraries(grk_channel_definition_test ${GROK_CORE_NAME})
 foreach(test_case
     components_follow_associations
+    alpha_type_moves_with_alpha_samples
+    every_tile_follows_associations
     conflicting_types_are_rejected
     missing_channel_is_rejected
     shared_pair_warns_once_per_channel
