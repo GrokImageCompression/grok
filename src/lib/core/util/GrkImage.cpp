@@ -15,6 +15,10 @@
  *
  */
 
+#include <numeric>
+#include <utility>
+#include <vector>
+
 #include "CodeStreamLimits.h"
 #include "TileWindow.h"
 #include "Quantizer.h"
@@ -690,17 +694,20 @@ void GrkImage::apply_channel_definition()
 
   auto info = meta->color.channel_definition->descriptions;
   uint16_t n = meta->color.channel_definition->num_channel_descriptions;
+  std::vector<uint16_t> channelToComponent(numcomps);
+  std::iota(channelToComponent.begin(), channelToComponent.end(), (uint16_t)0);
+  auto componentToChannel = channelToComponent;
   for(uint16_t i = 0; i < n; ++i)
   {
     /* WATCH: asoc_index = asoc - 1 ! */
     uint16_t asoc = info[i].asoc;
-    uint16_t channel = info[i].channel;
-
-    if(channel >= numcomps)
+    if(info[i].channel >= numcomps)
     {
-      grklog.warn("apply_channel_definition: channel=%u, numcomps=%u", channel, numcomps);
+      grklog.warn("apply_channel_definition: channel=%u, numcomps=%u", info[i].channel, numcomps);
       continue;
     }
+    uint16_t channel = channelToComponent[info[i].channel];
+    info[i].channel = channel;
     comps[channel].type = (GRK_CHANNEL_TYPE)info[i].typ;
 
     // no need to do anything further if this is not a colour channel,
@@ -719,22 +726,14 @@ void GrkImage::apply_channel_definition()
     if((channel != asoc_index) && (info[i].typ == GRK_CHANNEL_TYPE_COLOUR))
     {
       grk_image_comp saved;
-      uint16_t j;
 
       memcpy(&saved, &comps[channel], sizeof(grk_image_comp));
       memcpy(&comps[channel], &comps[asoc_index], sizeof(grk_image_comp));
       memcpy(&comps[asoc_index], &saved, sizeof(grk_image_comp));
 
-      /* Swap channels in following channel definitions, don't bother with j <= i that are
-       * already processed */
-      for(j = (uint16_t)(i + 1U); j < n; ++j)
-      {
-        if(info[j].channel == channel)
-          info[j].channel = asoc_index;
-        else if(info[j].channel == asoc_index)
-          info[j].channel = channel;
-        /* asoc is related to color index. Do not update. */
-      }
+      std::swap(componentToChannel[channel], componentToChannel[asoc_index]);
+      channelToComponent[componentToChannel[channel]] = channel;
+      channelToComponent[componentToChannel[asoc_index]] = asoc_index;
     }
   }
   channel_definition_applied = true;
@@ -781,20 +780,10 @@ bool GrkImage::check_color(uint16_t signalledNumComps)
     /* issue 397 */
     /* ISO 15444-1 states that if cdef is present, it shall contain a complete list of channel
      * definitions. */
-    while(num_channels > 0)
+    if(channels.size() != num_channels)
     {
-      uint16_t i = 0;
-      for(i = 0; i < n; ++i)
-      {
-        if((uint32_t)info[i].channel == (num_channels - 1U))
-          break;
-      }
-      if(i == n)
-      {
-        grklog.error("Incomplete channel definitions.");
-        return false;
-      }
-      --num_channels;
+      grklog.error("Incomplete channel definitions.");
+      return false;
     }
   }
   if(clr->palette && clr->palette->component_mapping)

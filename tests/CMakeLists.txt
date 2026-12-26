@@ -744,6 +744,20 @@ add_executable(grk_jp2_metadata_test grk_jp2_metadata_test.cpp GrkJP2MetadataTes
 target_link_libraries(grk_jp2_metadata_test ${GROK_CORE_NAME} spdlog::spdlog)
 add_test(NAME grk_jp2_metadata_test COMMAND grk_jp2_metadata_test)
 
+add_executable(grk_channel_definition_test GrkChannelDefinitionTest.cpp)
+target_link_libraries(grk_channel_definition_test ${GROK_CORE_NAME})
+foreach(test_case
+    components_follow_associations
+    conflicting_types_are_rejected
+    missing_channel_is_rejected
+    shared_pair_warns_once_per_channel
+    distinct_channels_are_read_in_time
+    repeated_swaps_decode_in_time)
+  add_test(NAME grk_channel_definition_${test_case}_test
+    COMMAND grk_channel_definition_test ${test_case})
+  set_tests_properties(grk_channel_definition_${test_case}_test PROPERTIES TIMEOUT 30)
+endforeach()
+
 add_executable(grk_mj2_test grk_mj2_test.cpp GrkMJ2Test.cpp)
 target_link_libraries(grk_mj2_test ${GROK_CORE_NAME} spdlog::spdlog)
 add_test(NAME grk_mj2_test COMMAND grk_mj2_test)

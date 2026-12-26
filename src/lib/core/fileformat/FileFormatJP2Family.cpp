@@ -17,6 +17,7 @@
 
 #include <bit>
 #include <cinttypes>
+#include <unordered_map>
 
 #include "CodeStreamLimits.h"
 #include "grk_exceptions.h"
@@ -880,36 +881,36 @@ bool FileFormatJP2Family::read_channel_definition([[maybe_unused]] uint8_t* p_cd
 
   // cdef sanity check
   // 1. check for multiple descriptions of the same channel with different types
-  for(uint16_t i = 0; i < clr->channel_definition->num_channel_descriptions; ++i)
   {
-    auto info_i = cdef_info[i];
-    for(uint16_t j = 0; j < clr->channel_definition->num_channel_descriptions; ++j)
+    std::unordered_map<uint16_t, uint16_t> channelTypes;
+    for(uint16_t i = 0; i < num_channel_descriptions; ++i)
     {
-      auto info_j = cdef_info[j];
-      if(i != j && info_i.channel == info_j.channel && info_i.typ != info_j.typ)
+      const auto& info = cdef_info[i];
+      auto [entry, inserted] = channelTypes.try_emplace(info.channel, info.typ);
+      if(!inserted && entry->second != info.typ)
       {
         grklog.error("CDEF box : multiple descriptions of channel %u with differing types "
                      ": %u and %u.",
-                     info_i.channel, info_i.typ, info_j.typ);
+                     info.channel, entry->second, info.typ);
         goto cleanup;
       }
     }
   }
 
   // 2. check that type/association pairs are unique
-  for(uint16_t i = 0; i < clr->channel_definition->num_channel_descriptions; ++i)
   {
-    auto info_i = cdef_info[i];
-    for(uint16_t j = 0; j < clr->channel_definition->num_channel_descriptions; ++j)
+    std::unordered_map<uint32_t, uint16_t> pairChannels;
+    for(uint16_t i = 0; i < num_channel_descriptions; ++i)
     {
-      auto info_j = cdef_info[j];
-      if(i != j && info_i.channel != info_j.channel && info_i.typ == info_j.typ &&
-         info_i.asoc == info_j.asoc &&
-         (info_i.typ != GRK_CHANNEL_TYPE_UNSPECIFIED ||
-          info_i.asoc != GRK_CHANNEL_ASSOC_UNASSOCIATED))
+      const auto& info = cdef_info[i];
+      if(info.typ == GRK_CHANNEL_TYPE_UNSPECIFIED && info.asoc == GRK_CHANNEL_ASSOC_UNASSOCIATED)
+        continue;
+      uint32_t typeAssociationPair = ((uint32_t)info.typ << 16) | info.asoc;
+      auto [entry, inserted] = pairChannels.try_emplace(typeAssociationPair, info.channel);
+      if(!inserted && entry->second != info.channel)
       {
         grklog.warn("CDEF box : channels %u and %u share same type/association pair (%u,%u).",
-                    info_i.channel, info_j.channel, info_j.typ, info_j.asoc);
+                    entry->second, info.channel, info.typ, info.asoc);
       }
     }
   }
