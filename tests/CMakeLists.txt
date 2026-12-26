@@ -1223,6 +1223,11 @@ target_link_libraries(grk_tlm_segments_test ${GROK_CORE_NAME})
 add_test(NAME grk_tlm_segments_test COMMAND grk_tlm_segments_test)
 set_tests_properties(grk_tlm_segments_test PROPERTIES TIMEOUT 120)
 
+add_executable(grk_plm_segment_length_test GrkPlmSegmentLengthTest.cpp)
+target_link_libraries(grk_plm_segment_length_test ${GROK_CORE_NAME})
+add_test(NAME grk_plm_segment_length_test COMMAND grk_plm_segment_length_test)
+set_tests_properties(grk_plm_segment_length_test PROPERTIES TIMEOUT 60)
+
 add_executable(grk_transcode_packets_test GrkTranscodePacketsTest.cpp)
 target_link_libraries(grk_transcode_packets_test ${GROK_CORE_NAME})
 add_test(NAME grk_transcode_packets_test COMMAND grk_transcode_packets_test)
