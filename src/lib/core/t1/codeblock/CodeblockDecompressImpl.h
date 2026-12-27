@@ -452,26 +452,29 @@ struct CodeblockDecompressImpl : public CodeblockImpl
   HTSetLayout htSetLayout() const
   {
     HTSetLayout layout;
+    uint32_t passes = 0;
     for(uint16_t i = 0; i < numDataParsedSegments_; ++i)
     {
       auto seg = &segs_[i];
-      if(!layout.cleanup)
+      uint32_t passesBefore = passes;
+      passes += seg->totalPasses_;
+      if(passesBefore % 3 == 0)
       {
+        // each HT set codes the whole block again, so the last coded set replaces the others
         if(seg->getDataChunksLength() == 0)
-        {
-          layout.placeholderPasses = (uint8_t)(layout.placeholderPasses + seg->totalPasses_);
           continue;
-        }
         // the cleanup pass is the last pass of the segment that carries its bytes
-        layout.placeholderPasses = (uint8_t)(layout.placeholderPasses + seg->totalPasses_ - 1);
+        layout.placeholderPasses = (uint8_t)(passes - 1);
         layout.cleanup = seg;
+        layout.refinement = nullptr;
       }
-      else
+      else if(layout.cleanup && passesBefore == layout.placeholderPasses + 1U)
       {
         layout.refinement = seg;
-        break;
       }
     }
+    if(!layout.cleanup)
+      layout.placeholderPasses = (uint8_t)passes;
     return layout;
   }
   uint8_t htPlaceholderBitPlanes() const
