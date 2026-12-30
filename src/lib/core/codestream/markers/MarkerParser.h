@@ -81,6 +81,21 @@ struct MarkerParser
   void setSOT(void);
 
   /**
+   * @brief Checks if damaged bytes were skipped to reach an SOT marker
+   *
+   * @return true if tile parts may be missing from the walk
+   */
+  bool hasSkippedDamage(void);
+
+  /**
+   * @brief Moves the stream past the first SOT marker at or after an offset
+   *
+   * @param offset stream offset where the search starts
+   * @return true if an SOT marker was found, otherwise the stream position is restored
+   */
+  bool findNextSOT(uint64_t offset);
+
+  /**
    * @brief Reads next marker, which should be either SOT or EOC
    *
    * @return true if SOT or EOC was read
@@ -119,6 +134,7 @@ private:
   bool ownsStream_ = false;
   MarkerScratch scratch_;
   bool foundEOC_ = false;
+  bool skippedDamage_ = false;
 };
 
 } // namespace grk

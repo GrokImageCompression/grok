@@ -1131,7 +1131,12 @@ void CodeStreamDecompress::detectShortNumTileParts(void)
     grk_read(&fields, &tilePart);
     grk_read(&fields, &numTileParts);
     if(marker != SOT)
-      return;
+    {
+      if(marker == EOC || !markerParser_.findNextSOT(position))
+        return;
+      position = stream_->tell() - MARKER_BYTES;
+      continue;
+    }
     if(firstSOT && numTileParts <= 1)
       return;
     // TPsot == TNsot means TNsot is one too low for every tile
@@ -1179,7 +1184,10 @@ void CodeStreamDecompress::decompressSequential(const std::set<uint16_t>& pendin
         if(tileCache_->allSlatedSOTMarkersParsed(pendingTiles, firstUnparsedTile) ||
            markerParser_.endOfCodeStream() || stream_->numBytesLeft() == 0)
           break;
-        success_ = false;
+        if(markerParser_.hasSkippedDamage())
+          foundUnknownMarker = true;
+        else
+          success_ = false;
         break;
       }
     }
@@ -1218,7 +1226,7 @@ void CodeStreamDecompress::decompressSequential(const std::set<uint16_t>& pendin
     // but there are actually 6.
     if(markerParser_.currId() == SOT &&
        tileCache_->allSlatedSOTMarkersParsed(pendingTiles, firstUnparsedTile) &&
-       markerParser_.checkForIllegalTilePart())
+       markerParser_.checkForIllegalTilePart() && !markerParser_.hasSkippedDamage())
     {
       success_ = false;
       break;

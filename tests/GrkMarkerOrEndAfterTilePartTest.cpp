@@ -15,6 +15,7 @@
  *
  */
 
+#include <algorithm>
 #include <cstdio>
 #include <cstdlib>
 #include <cstring>
@@ -41,6 +42,7 @@ const uint32_t DECODES = 20;
 
 const uint16_t SOT = 0xff90;
 const size_t TPSOT_OFFSET = 10;
+const size_t GAP_LENGTH = 9001;
 
 const uint8_t COM_SEGMENT[] = {0xff, 0x64, 0x00, 0x04, 0x00, 0x01};
 const uint8_t PPM_SEGMENT[] = {0xff, 0x60, 0x00, 0x04, 0x00, 0x00};
@@ -142,7 +144,7 @@ int32_t sampleAt(const grk_image_comp& comp, uint32_t x, uint32_t y)
                                       : static_cast<const int32_t*>(comp.data)[index];
 }
 
-bool imageMatchesSource(const grk_image* image)
+bool imageMatchesSource(const grk_image* image, uint16_t damagedTile)
 {
   if(!image || !image->comps[0].data)
   {
@@ -152,16 +154,20 @@ bool imageMatchesSource(const grk_image* image)
   const auto& comp = image->comps[0];
   for(uint32_t y = 0; y < comp.h; ++y)
     for(uint32_t x = 0; x < comp.w; ++x)
-      if(sampleAt(comp, x, y) != expectedSample(comp.x0 + x, comp.y0 + y))
+    {
+      const uint32_t tile = (comp.y0 + y) / TILE_HEIGHT * TILES_ACROSS + (comp.x0 + x) / TILE_WIDTH;
+      if(tile != damagedTile && sampleAt(comp, x, y) != expectedSample(comp.x0 + x, comp.y0 + y))
       {
         fprintf(stderr, "decoded image differs from the source at (%u,%u)\n", comp.x0 + x,
                 comp.y0 + y);
         return false;
       }
+    }
   return true;
 }
 
-bool decodeMatches(std::vector<uint8_t>& stream, grk_decompress_parameters& params)
+bool decodeMatches(std::vector<uint8_t>& stream, grk_decompress_parameters& params,
+                   uint16_t damagedTile = NUM_TILES)
 {
   grk_stream_params streamParams = {};
   streamParams.buf = stream.data();
@@ -179,7 +185,7 @@ bool decodeMatches(std::vector<uint8_t>& stream, grk_decompress_parameters& para
   else if(!grk_decompress(codec, nullptr))
     fprintf(stderr, "grk_decompress failed\n");
   else
-    matches = imageMatchesSource(grk_decompress_get_image(codec));
+    matches = imageMatchesSource(grk_decompress_get_image(codec), damagedTile);
   grk_object_unref(codec);
   return matches;
 }
@@ -302,6 +308,28 @@ int main(void)
       fprintf(stderr, "region decode below tile %u with a %s segment failed\n", SPLIT_TILE,
               segment.name);
       result = 1;
+    }
+  }
+
+  std::vector<uint8_t> gap(codestream);
+  gap.insert(gap.begin() + (long)splitAt, GAP_LENGTH, 0);
+  std::vector<uint8_t> lostTilePart(codestream);
+  std::fill_n(lostTilePart.begin() + (long)splitAt, readBigEndian32(&codestream[splitAt + 6]),
+              (uint8_t)0);
+  for(uint32_t i = 0; i < DECODES; ++i)
+  {
+    grk_decompress_parameters params = {};
+    if(!decodeMatches(gap, params))
+    {
+      fprintf(stderr, "decode %u with zeros between tile parts failed\n", i);
+      result = 1;
+      break;
+    }
+    if(!decodeMatches(lostTilePart, params, SPLIT_TILE))
+    {
+      fprintf(stderr, "decode %u with a zeroed tile part of tile %u failed\n", i, SPLIT_TILE);
+      result = 1;
+      break;
     }
   }
 

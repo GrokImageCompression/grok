@@ -14,6 +14,10 @@
  *    along with this program.  If not, see <http://www.gnu.org/licenses/>.
  *
  */
+#include <algorithm>
+#include <array>
+#include <cinttypes>
+
 #include "grk_exceptions.h"
 #include "CodeStreamLimits.h"
 #include "TileWindow.h"
@@ -90,6 +94,11 @@ void MarkerParser::setSOT(void)
 {
   currMarkerId_ = SOT;
   foundEOC_ = false;
+  skippedDamage_ = false;
+}
+bool MarkerParser::hasSkippedDamage(void)
+{
+  return skippedDamage_;
 }
 
 bool MarkerParser::skipMarkerSegmentsBeforeSOTorEOC(void)
@@ -111,11 +120,56 @@ bool MarkerParser::skipMarkerSegmentsBeforeSOTorEOC(void)
   return true;
 }
 
+bool MarkerParser::findNextSOT(uint64_t offset)
+{
+  // Lsot is always 10, and packet data has no 0xff90
+  const std::array<uint8_t, 4> sot = {0xff, 0x90, 0x00, 0x0a};
+  std::array<uint8_t, 4096> window;
+  const uint64_t start = stream_->tell();
+  stream_->clearEndOfStream();
+  if(!stream_->seek(offset))
+    return false;
+  size_t kept = 0;
+  while(stream_->numBytesLeft() != 0)
+  {
+    const size_t wanted = (size_t)std::min<uint64_t>(window.size() - kept, stream_->numBytesLeft());
+    const size_t filled = kept + stream_->read(window.data() + kept, nullptr, wanted);
+    if(filled == kept)
+      break;
+    const auto end = window.begin() + (ptrdiff_t)filled;
+    const auto found = std::search(window.begin(), end, sot.begin(), sot.end());
+    if(found != end)
+    {
+      const uint64_t sotOffset = offset + (uint64_t)(found - window.begin());
+      grklog.warn("Skipped damaged bytes before the SOT marker at offset %" PRIu64 ".", sotOffset);
+      currMarkerId_ = SOT;
+      skippedDamage_ = true;
+      return stream_->seek(sotOffset + MARKER_BYTES);
+    }
+    kept = std::min(filled, sot.size() - 1);
+    std::copy(end - (ptrdiff_t)kept, end, window.begin());
+    offset += filled - kept;
+  }
+  stream_->clearEndOfStream();
+  stream_->seek(start);
+  return false;
+}
+
 bool MarkerParser::readSOTorEOC(void)
 {
-  if(!readId(false))
-    return false;
-  return skipMarkerSegmentsBeforeSOTorEOC();
+  const uint64_t offset = stream_->tell();
+  try
+  {
+    if(!readId(false))
+      return false;
+    return skipMarkerSegmentsBeforeSOTorEOC() || findNextSOT(offset);
+  }
+  catch([[maybe_unused]] const t1_t2::InvalidMarkerException& ime)
+  {
+    if(!findNextSOT(offset))
+      throw;
+    return true;
+  }
 }
 
 bool MarkerParser::endOfCodeStream(void)
@@ -133,6 +187,7 @@ bool MarkerParser::readSOTafterSOD(void)
   // (should be EOC or SOT)
   if(!foundEOC_)
   {
+    const uint64_t offset = stream_->tell();
     try
     {
       if(!readId(false))
@@ -141,7 +196,7 @@ bool MarkerParser::readSOTafterSOD(void)
                     "Tile may be truncated.");
         return true;
       }
-      if(!skipMarkerSegmentsBeforeSOTorEOC())
+      if(!skipMarkerSegmentsBeforeSOTorEOC() && !findNextSOT(offset))
       {
         grklog.warn("Ignoring %u bytes remaining in the stream.", stream_->numBytesLeft());
         throw DecodeUnknownMarkerAtEndOfTileException();
@@ -152,7 +207,8 @@ bool MarkerParser::readSOTafterSOD(void)
       grklog.warn("readSOTafterSOD: expected EOC or SOT "
                   "but found invalid marker 0x%.4x",
                   currId());
-      throw DecodeUnknownMarkerAtEndOfTileException();
+      if(!findNextSOT(offset))
+        throw DecodeUnknownMarkerAtEndOfTileException();
     }
     if(currId() == EOC)
       foundEOC_ = true;

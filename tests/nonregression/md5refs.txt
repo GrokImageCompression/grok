@@ -411,7 +411,7 @@ a2344279d2ef92031a671bac2b2fe762  mono_plt_tlm_tp_tile5.tif
 6b6674a5c134e3297103570507e6bad   mono_plt_region.tif
 688f8c7ff65836df016c9649771266b8  mono_plt_region.tif
 393570edd3f2fdcef3b9216581cf3c3c  a1_mono_tif-r-1.tif
-fd4ce8d813f472bb95615a532bd8f6ab  multi_tile_truncated_rgb.tif
+cd8d82ea7e645610e280f22297c4b8bb  multi_tile_truncated_rgb.tif
 49ba508cf753dce65f60c6cbe15de63d  issue397.jp2_0.pgx
 727f667ee5af05ab90fc16b1c45eaf12  issue397.jp2_1.pgx
 41991335cc70d6fb057f6596abb49b13  issue397.jp2_2.pgx
@@ -425,7 +425,7 @@ dc8be2f974313a44a3213627b848186b  ESP_011261_1960_RGB.NOMAP_TRUNC.jp2.tif
 51576655882fd8dc94ffba761c4c0cf0  tnsot_non_0_tlm.tif
 
 fd4ce8d813f472bb95615a532bd8f6ab  page_tlm.tif
-fd4ce8d813f472bb95615a532bd8f6ab  page.tif
+cd8d82ea7e645610e280f22297c4b8bb  page.tif
 
 
 
@@ -440,8 +440,8 @@ dfa9a6be7b3bdeb12dcebfde9b173d7d  p_bit16_layer5.pgm
 cac6e540764f8009a500fc1e0b7ffdf6  clusterfuzz-testcase-minimized-grk_decompress_fuzzer-5626836959952896_0.pgx
 e77d80cefb39f0ab194a3863bb94820f  issue208.jp2_3.pgx
 46301024f73a051a50369d0bef721462  issue208.jp2_3.pgx
-11d87fd03fb512b89cc5184bd33753c2  issue363-4740.jp2_0.pgx
-106cc92184271a4f2932607431f3d021  issue363-4792.jp2_0.pgx
+dfe6452018f85718c03c88a2f4b29592  issue363-4740.jp2_0.pgx
+7aafd33e9df5a2c02918b00691777657  issue363-4792.jp2_0.pgx
 68b24a45d23107a208490c0d7593bad7  clusterfuzz-testcase-minimized-grk_decompress_fuzzer-4848395914379264_0.pgx
 fbab76f1c97b22d9c31a9b2a27e84ba9  clusterfuzz-testcase-minimized-grk_decompress_fuzzer-5119623367557120_0.pgx
 2cc870852891e1fcd0931d933206061a  clusterfuzz-testcase-minimized-grk_decompress_fuzzer-5119623367557120_1.pgx

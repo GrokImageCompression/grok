@@ -398,13 +398,17 @@ bool CodeStreamDecompress::readSOT(uint8_t* headerData, uint16_t headerSize)
   }
 
   auto cached = tileCache_->get(tileIndex);
+  const uint8_t expectedTilePart =
+      cached && cached->processor() ? cached->processor()->getTCP()->tilePartCounter_ : 0;
+  const bool followsLostTilePart =
+      markerParser_.hasSkippedDamage() && headerData[0] != expectedTilePart;
   // Skip tiles that are already decompressed (best-effort or normal) or already
   // handed to the scheduler: a late tile part must not re-init a tile whose
   // decompress tasks are still running
-  if(cached && cached->processor() &&
-     (cached->processor()->isBestEffortDecompressed() ||
-      cached->processor()->scheduledForDecompression() ||
-      (cached->processor()->getImage() && !cached->dirty())))
+  if(followsLostTilePart || (cached && cached->processor() &&
+                             (cached->processor()->isBestEffortDecompressed() ||
+                              cached->processor()->scheduledForDecompression() ||
+                              (cached->processor()->getImage() && !cached->dirty()))))
   {
     auto sotFields = headerData;
     uint8_t tilePart, numTileParts;
