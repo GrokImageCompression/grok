@@ -15,8 +15,10 @@
  *
  */
 
-// CIELab to sRGB conversion handed over its planes without setting owns_data
+// CIELab to sRGB conversion handed over its planes without setting owns_data,
+// and cut its 16 bit output to int16_t for 8 bit pictures
 
+#include <cstdint>
 #include <cstdio>
 #include <cstring>
 
@@ -65,6 +67,21 @@ int main(int argc, char** argv)
         fprintf(stderr, "component %u data %p owns_data %d after CIELab conversion\n", c, comp.data,
                 (int)comp.owns_data);
         ok = false;
+        continue;
+      }
+      const int32_t maxSample = (int32_t)((1U << comp.prec) - 1);
+      for(size_t i = 0; ok && i < (size_t)comp.stride * comp.h; ++i)
+      {
+        if(i % comp.stride >= comp.w)
+          continue;
+        const int32_t sample = comp.data_type == GRK_INT_16 ? ((const int16_t*)comp.data)[i]
+                                                            : ((const int32_t*)comp.data)[i];
+        if(sample < 0 || sample > maxSample)
+        {
+          fprintf(stderr, "component %u sample %zu is %d, outside 0 to %d\n", c, i, sample,
+                  maxSample);
+          ok = false;
+        }
       }
     }
   }

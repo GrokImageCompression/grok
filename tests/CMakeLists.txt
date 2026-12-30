@@ -583,6 +583,9 @@ if(GRK_DATA_ROOT)
   add_test(NAME grk_cielab_owns_data_test
     COMMAND grk_cielab_owns_data_test
             ${GRK_DATA_ROOT}/input/nonregression/issue559-eci-090-CIELab.jp2)
+  add_test(NAME grk_cielab_eight_bit_test
+    COMMAND grk_cielab_owns_data_test
+            ${GRK_DATA_ROOT}/input/nonregression/issue559-eci-091-CIELab.jp2)
 endif()
 
 # the ICC profile name was reallocated on every postReadHeader call

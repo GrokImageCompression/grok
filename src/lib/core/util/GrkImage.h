@@ -319,7 +319,7 @@ private:
   template<typename T>
   bool color_esycc_to_rgb(void);
 
-  // transform LAB colour space to sRGB @ 16 bit precision
+  // transform LAB colour space to sRGB, keeping the precision
   template<typename T>
   bool cieLabToRGB(void);
 };
@@ -406,42 +406,72 @@ bool GrkImage::cieLabToRGB(void)
     o_b = row[7];
     illuminant = row[8];
   }
-  cmsCIExyY WhitePoint;
-  switch(illuminant)
+  // CIE 1931 whites of the illuminants
+  cmsCIEXYZ white = *cmsD50_XYZ();
+  if((illuminant & 0xFFFF0000) == GRK_CIE_DAY)
   {
-    case GRK_CIE_D50:
-      break;
-    case GRK_CIE_D65:
-      cmsWhitePointFromTemp(&WhitePoint, 6504);
-      break;
-    case GRK_CIE_D75:
-      cmsWhitePointFromTemp(&WhitePoint, 7500);
-      break;
-    case GRK_CIE_SA:
-      cmsWhitePointFromTemp(&WhitePoint, 2856);
-      break;
-    case GRK_CIE_SC:
-      cmsWhitePointFromTemp(&WhitePoint, 6774);
-      break;
-    case GRK_CIE_F2:
-      cmsWhitePointFromTemp(&WhitePoint, 4100);
-      break;
-    case GRK_CIE_F7:
-      cmsWhitePointFromTemp(&WhitePoint, 6500);
-      break;
-    case GRK_CIE_F11:
-      cmsWhitePointFromTemp(&WhitePoint, 4000);
-      break;
-    default:
-      grklog.warn("Unrecognized illuminant %d in CIELab colour space. "
-                  "Setting to default Daylight50",
-                  illuminant);
-      illuminant = GRK_CIE_D50;
-      break;
+    cmsCIExyY daylight;
+    if(cmsWhitePointFromTemp(&daylight, illuminant & 0xFFFF))
+      cmsxyY2XYZ(&white, &daylight);
+    else
+      grklog.warn("CIELab daylight of %u K is out of range. Setting to default Daylight50",
+                  illuminant & 0xFFFF);
+  }
+  else
+  {
+    switch(illuminant)
+    {
+      case GRK_CIE_D50:
+        break;
+      case GRK_CIE_D65:
+        white = {0.95047, 1.0, 1.08883};
+        break;
+      case GRK_CIE_D75:
+        white = {0.94972, 1.0, 1.22638};
+        break;
+      case GRK_CIE_SA:
+        white = {1.09850, 1.0, 0.35585};
+        break;
+      case GRK_CIE_SC:
+        white = {0.98074, 1.0, 1.18232};
+        break;
+      case GRK_CIE_F2:
+        white = {0.99186, 1.0, 0.67393};
+        break;
+      case GRK_CIE_F7:
+        white = {0.95041, 1.0, 1.08747};
+        break;
+      case GRK_CIE_F11:
+        white = {1.00962, 1.0, 0.64350};
+        break;
+      default:
+        grklog.warn("Unrecognized illuminant %u in CIELab colour space. "
+                    "Setting to default Daylight50",
+                    illuminant);
+        break;
+    }
   }
 
+  // lcms Lab profiles are relative to D50, so other whites are adapted before the transform
+  const cmsCIEXYZ unit[3] = {{1.0, 0.0, 0.0}, {0.0, 1.0, 0.0}, {0.0, 0.0, 1.0}};
+  cmsCIEXYZ toD50[3];
+  for(uint32_t axis = 0; axis < 3; ++axis)
+  {
+    if(!cmsAdaptToIlluminant(toD50 + axis, &white, cmsD50_XYZ(), unit + axis))
+      return false;
+  }
+  auto adaptToD50 = [&white, &toD50](cmsCIELab& lab) {
+    cmsCIEXYZ from, to;
+    cmsLab2XYZ(&white, &from, &lab);
+    to.X = toD50[0].X * from.X + toD50[1].X * from.Y + toD50[2].X * from.Z;
+    to.Y = toD50[0].Y * from.X + toD50[1].Y * from.Y + toD50[2].Y * from.Z;
+    to.Z = toD50[0].Z * from.X + toD50[1].Z * from.Y + toD50[2].Z * from.Z;
+    cmsXYZ2Lab(cmsD50_XYZ(), &lab, &to);
+  };
+  const bool isD50 = white.X == cmsD50_XYZ()->X && white.Z == cmsD50_XYZ()->Z;
+
   // Lab input profile
-  auto in = cmsCreateLab4Profile(illuminant == GRK_CIE_D50 ? nullptr : &WhitePoint);
+  auto in = cmsCreateLab4Profile(nullptr);
   // sRGB output profile
   auto out = cmsCreate_sRGBProfile();
   auto transform = cmsCreateTransform(in, TYPE_Lab_DBL, out, TYPE_RGB_16, INTENT_PERCEPTUAL, 0);
@@ -472,6 +502,10 @@ bool GrkImage::cieLabToRGB(void)
   uint32_t src_stride_diff = comps[0].stride - comps[0].w;
   uint32_t dest_stride_diff = dest_img->comps[0].stride - dest_img->comps[0].w;
 
+  // int16_t samples cannot hold the 16 bit output of the transform
+  const uint64_t maxSample = (uint64_t(1) << comps[0].prec) - 1;
+  auto toSample = [maxSample](cmsUInt16Number v) { return (T)((v * maxSample + 32767) / 65535); };
+
   minL = -(r_L * o_L) / (pow(2, prec_L) - 1);
   maxL = minL + r_L;
 
@@ -494,11 +528,13 @@ bool GrkImage::cieLabToRGB(void)
       Lab.b = minb + (double)(*b) * (maxb - minb) / (pow(2, prec_b) - 1);
       ++b;
 
+      if(!isD50)
+        adaptToD50(Lab);
       cmsDoTransform(transform, &Lab, RGB, 1);
 
-      red[dest_index] = (T)RGB[0];
-      green[dest_index] = (T)RGB[1];
-      blue[dest_index] = (T)RGB[2];
+      red[dest_index] = toSample(RGB[0]);
+      green[dest_index] = toSample(RGB[1]);
+      blue[dest_index] = toSample(RGB[2]);
       dest_index++;
     }
     dest_index += dest_stride_diff;
@@ -517,7 +553,7 @@ bool GrkImage::cieLabToRGB(void)
     auto srcComp = comps + i;
     auto destComp = dest_img->comps + i;
 
-    srcComp->prec = 16;
+    srcComp->prec = destComp->prec;
     srcComp->stride = destComp->stride;
     srcComp->data = destComp->data;
     srcComp->owns_data = true;
