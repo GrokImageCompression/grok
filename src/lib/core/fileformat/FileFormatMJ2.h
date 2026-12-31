@@ -53,7 +53,6 @@ namespace grk
 #define MJ2_JP2C 0x6a703263
 #define MJ2_FIEL 0x6669656c
 #define MJ2_JP2P 0x6a703270
-#define MJ2_JP2X 0x6a703278
 #define MJ2_JSUB 0x6a737562
 #define MJ2_ORFO 0x6f72666f
 #define MJ2_MVEX 0x6d766578
@@ -147,7 +146,6 @@ Video Track Parameters
 struct mj2_tk
 {
   mj2_tk();
-  ~mj2_tk();
   int32_t track_type_;
   uint32_t creation_time_;
   uint32_t modification_time_;
@@ -184,8 +182,6 @@ struct mj2_tk
   uint8_t or_fieldcount_;
   uint8_t or_fieldorder_;
   std::vector<uint32_t> br_;
-  uint8_t num_jp2x_;
-  uint8_t* jp2xdata_;
   uint8_t hsub_;
   uint8_t vsub_;
   uint8_t hoff_;

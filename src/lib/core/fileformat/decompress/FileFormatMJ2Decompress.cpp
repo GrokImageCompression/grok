@@ -100,7 +100,6 @@ FileFormatMJ2Decompress::FileFormatMJ2Decompress(IStream* stream)
 
   handlers = {{MJ2_FIEL, inTrack(&FileFormatMJ2Decompress::read_fiel)},
               {MJ2_JP2P, inTrack(&FileFormatMJ2Decompress::read_jp2p)},
-              {MJ2_JP2X, inTrack(&FileFormatMJ2Decompress::read_jp2x)},
               {MJ2_JSUB, inTrack(&FileFormatMJ2Decompress::read_jsub)},
               {MJ2_ORFO, inTrack(&FileFormatMJ2Decompress::read_orfo)}};
   img_header.insert(handlers.begin(), handlers.end());
@@ -185,19 +184,6 @@ bool FileFormatMJ2Decompress::read_jp2p(uint8_t* headerData, uint32_t headerSize
   }
 
   return true;
-}
-bool FileFormatMJ2Decompress::read_jp2x([[maybe_unused]] uint8_t* headerData,
-                                        [[maybe_unused]] uint32_t headerSize)
-{
-  // assert(headerSize < 256);
-  // auto tk = current_track_;
-  // tk->num_jp2x_ = (uint8_t)headerSize;
-  // tk->jp2xdata_ = new uint8_t[tk->num_jp2x_];
-
-  // for(uint8_t i = 0; i < tk->num_jp2x_; i++)
-  //   tk->jp2xdata_[i] = headerData[i];
-
-  throw new std::runtime_error("unimplemented");
 }
 bool FileFormatMJ2Decompress::read_jsub(uint8_t* headerData, uint32_t headerSize)
 {

@@ -73,7 +73,6 @@ private:
 
   bool read_fiel(uint8_t* headerData, uint32_t headerSize);
   bool read_jp2p(uint8_t* headerData, uint32_t headerSize);
-  bool read_jp2x(uint8_t* headerData, uint32_t headerSize);
   bool read_jsub(uint8_t* headerData, uint32_t headerSize);
   bool read_orfo(uint8_t* headerData, uint32_t headerSize);
 

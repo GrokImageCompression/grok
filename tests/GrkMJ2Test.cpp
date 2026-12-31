@@ -15,10 +15,12 @@
  *
  */
 
+#include <algorithm>
 #include <cstdint>
 #include <cstdio>
 #include <cstdlib>
 #include <cstring>
+#include <fstream>
 #include <string>
 #include <filesystem>
 #include <vector>
@@ -376,12 +378,8 @@ static int testMJ2RGBRoundTrip(const std::string& tmpDir)
 //==============================================================================
 // Test 3: MJ2 single-frame edge case
 //==============================================================================
-static int testMJ2SingleFrame(const std::string& tmpDir)
+static int compressSingleFrame(const std::string& mj2Path)
 {
-  spdlog::info("=== Test: MJ2 single-frame ===");
-
-  std::string mj2Path = tmpDir + "/single_frame.mj2";
-
   grk_cparameters cparams{};
   grk_compress_set_default_params(&cparams);
   cparams.cod_format = GRK_FMT_MJ2;
@@ -422,13 +420,15 @@ static int testMJ2SingleFrame(const std::string& tmpDir)
     return 1;
   }
   grk_object_unref(codec);
-  codec = nullptr;
+  return 0;
+}
 
-  // Decompress
-  grk_stream_params dStreamParams{};
-  safe_strcpy(dStreamParams.file, mj2Path.c_str());
+static int verifySingleFrame(const std::string& mj2Path)
+{
+  grk_stream_params streamParams{};
+  safe_strcpy(streamParams.file, mj2Path.c_str());
   grk_decompress_parameters dparams{};
-  codec = grk_decompress_init(&dStreamParams, &dparams);
+  auto* codec = grk_decompress_init(&streamParams, &dparams);
   if(!codec)
   {
     spdlog::error("Failed to init single-frame decompressor");
@@ -473,6 +473,17 @@ static int testMJ2SingleFrame(const std::string& tmpDir)
   }
 
   grk_object_unref(codec);
+  return 0;
+}
+
+static int testMJ2SingleFrame(const std::string& tmpDir)
+{
+  spdlog::info("=== Test: MJ2 single-frame ===");
+
+  std::string mj2Path = tmpDir + "/single_frame.mj2";
+  if(compressSingleFrame(mj2Path) || verifySingleFrame(mj2Path))
+    return 1;
+
   spdlog::info("MJ2 single-frame: PASSED");
   return 0;
 }
@@ -659,6 +670,66 @@ static int testMJ2ShortUrlBox()
   return 0;
 }
 
+static uint32_t readUint32(const std::vector<uint8_t>& bytes, size_t offset)
+{
+  uint32_t value = 0;
+  for(size_t i = 0; i < 4; ++i)
+    value = (value << 8) | bytes.at(offset + i);
+  return value;
+}
+
+static void appendToSampleEntry(std::vector<uint8_t>& stream, const std::vector<uint8_t>& box)
+{
+  static constexpr size_t kBoxHeaderSize = 8;
+  static constexpr size_t kStsdFieldsSize = 8;
+  size_t begin = 0;
+  size_t end = stream.size();
+  for(const std::string type : {"moov", "trak", "mdia", "minf", "stbl", "stsd", "mjp2"})
+  {
+    while(begin < end && !std::equal(type.begin(), type.end(), stream.begin() + begin + 4))
+      begin += readUint32(stream, begin);
+    if(begin >= end)
+      throw std::runtime_error("missing box " + type);
+    uint32_t length = readUint32(stream, begin);
+    end = begin + length;
+    std::vector<uint8_t> grownLength;
+    appendUint32(grownLength, length + static_cast<uint32_t>(box.size()));
+    std::copy(grownLength.begin(), grownLength.end(), stream.begin() + begin);
+    begin += kBoxHeaderSize;
+    if(type == "stsd")
+      begin += kStsdFieldsSize;
+  }
+  stream.insert(stream.begin() + end, box.begin(), box.end());
+}
+
+static int testMJ2Jp2xBox(const std::string& tmpDir)
+{
+  spdlog::info("=== Test: MJ2 jp2x box ===");
+
+  std::string mj2Path = tmpDir + "/jp2x.mj2";
+  if(compressSingleFrame(mj2Path))
+    return 1;
+
+  std::vector<uint8_t> stream(std::filesystem::file_size(mj2Path));
+  std::fstream file(mj2Path, std::ios::in | std::ios::out | std::ios::binary);
+  file.exceptions(std::ios::failbit | std::ios::badbit);
+  file.read(reinterpret_cast<char*>(stream.data()), static_cast<std::streamsize>(stream.size()));
+
+  std::vector<uint8_t> jp2x;
+  appendBox(jp2x, "jp2x", {0, 0, 0, 0});
+  appendToSampleEntry(stream, jp2x);
+  file.seekp(0);
+  file.write(reinterpret_cast<const char*>(stream.data()),
+             static_cast<std::streamsize>(stream.size()));
+  file.close();
+
+  if(verifySingleFrame(mj2Path))
+    return 1;
+
+  spdlog::info("MJ2 jp2x box: PASSED");
+  return 0;
+}
+
 //==============================================================================
 // Entry point
 //==============================================================================
@@ -675,6 +746,7 @@ int GrkMJ2Test::main([[maybe_unused]] int argc, [[maybe_unused]] char** argv)
   failures += testMJ2SingleFrame(tmpDir.string());
   failures += testMJ2TrackBoxBeforeTkhd(tmpDir.string());
   failures += testMJ2ShortUrlBox();
+  failures += testMJ2Jp2xBox(tmpDir.string());
 
   // Clean up temp files
   std::filesystem::remove_all(tmpDir);
