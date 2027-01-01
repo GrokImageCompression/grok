@@ -17,9 +17,12 @@
 
 #pragma once
 
+#include <chrono>
 #include <cstdlib>
 #include <cstdio>
 #include <ctime>
+#include <optional>
+#include <regex>
 #include <string>
 #include <mutex>
 #include <fstream>
@@ -711,7 +714,7 @@ private:
     resolveRegion(getProfile());
 
     cacheCredentials(AWSCredentialSource::WEB_IDENTITY, accessKey, secretKey, sessionToken,
-                     parseIso8601(expiration));
+                     expiration);
     auto& c = cache();
     std::lock_guard<std::mutex> lock(c.mutex);
     c.roleArn = roleArn;
@@ -803,7 +806,7 @@ private:
     auth_.session_token_ = sessionToken;
 
     cacheCredentials(AWSCredentialSource::ASSUMED_ROLE, accessKey, secretKey, sessionToken,
-                     parseIso8601(expiration));
+                     expiration);
     {
       auto& c = cache();
       std::lock_guard<std::mutex> lock(c.mutex);
@@ -879,7 +882,7 @@ private:
     resolveRegion(getProfile());
 
     cacheCredentials(AWSCredentialSource::EC2_OR_ECS, accessKey, secretKey, sessionToken,
-                     parseIso8601(expiration));
+                     expiration);
     return true;
   }
 
@@ -974,7 +977,7 @@ private:
     resolveRegion(getProfile());
 
     cacheCredentials(AWSCredentialSource::EC2_OR_ECS, accessKey, secretKey, sessionToken,
-                     parseIso8601(expiration));
+                     expiration);
 
     grklog.debug("S3Fetcher: obtained EC2 credentials, expiration: %s", expiration.c_str());
     return true;
@@ -1028,10 +1031,10 @@ private:
         std::string expiresAt = extractJsonString(contents, "expiresAt");
         if(!expiresAt.empty())
         {
-          time_t expTime = parseIso8601(expiresAt);
+          auto expTime = parseIso8601(expiresAt);
           time_t now;
           time(&now);
-          if(now > expTime)
+          if(!expTime || now > *expTime)
           {
             grklog.warn("S3Fetcher: SSO token expired at %s. Run 'aws sso login'.",
                         expiresAt.c_str());
@@ -1176,8 +1179,7 @@ private:
     auth_.session_token_ = st;
     resolveRegion(getProfile());
 
-    cacheCredentials(AWSCredentialSource::CREDENTIAL_PROCESS, ak, sk, st,
-                     expiration.empty() ? 0 : parseIso8601(expiration));
+    cacheCredentials(AWSCredentialSource::CREDENTIAL_PROCESS, ak, sk, st, expiration);
     {
       auto& c = cache();
       std::lock_guard<std::mutex> lock(c.mutex);
@@ -1392,6 +1394,26 @@ private:
     c.expiration = expiration;
   }
 
+  void cacheCredentials(AWSCredentialSource source, const std::string& ak, const std::string& sk,
+                        const std::string& st, const std::string& expiration)
+  {
+    if(expiration.empty())
+    {
+      cacheCredentials(source, ak, sk, st, time_t{0});
+      return;
+    }
+    if(auto expirationTime = parseIso8601(expiration))
+    {
+      cacheCredentials(source, ak, sk, st, *expirationTime);
+      return;
+    }
+    grklog.warn("S3Fetcher: credentials are not cached, their expiration '%s' is not a valid date",
+                expiration.c_str());
+    auto& c = cache();
+    std::lock_guard<std::mutex> lock(c.mutex);
+    c.source = AWSCredentialSource::NONE;
+  }
+
   // ─── HTTP helpers ─────────────────────────────────────────────────
 
   void applyInsecureSSL(CURL* curl)
@@ -1530,24 +1552,33 @@ private:
     s.erase(s.find_last_not_of(" \t\r\n") + 1);
   }
 
-  static time_t parseIso8601(const std::string& str)
+  static std::optional<time_t> parseIso8601(const std::string& str)
   {
-    if(str.empty())
-      return 0;
+    // older aws cli v2 versions end the sso token expiration with UTC
+    static const std::regex format(R"((\d{4})-(\d{2})-(\d{2})T(\d{2}):(\d{2}):(\d{2})(?:\.\d+)?)"
+                                   R"((?:Z|UTC|([+-])(\d{2})(?::?(\d{2}))?)?)");
+    std::smatch match;
+    if(!std::regex_match(str, match, format))
+      return std::nullopt;
 
-    struct tm tm = {};
-    if(sscanf(str.c_str(), "%d-%d-%dT%d:%d:%d", &tm.tm_year, &tm.tm_mon, &tm.tm_mday, &tm.tm_hour,
-              &tm.tm_min, &tm.tm_sec) >= 6)
-    {
-      tm.tm_year -= 1900;
-      tm.tm_mon -= 1;
-#ifdef _WIN32
-      return _mkgmtime(&tm);
-#else
-      return timegm(&tm);
-#endif
-    }
-    return 0;
+    auto number = [&match](size_t group) {
+      return match[group].matched ? std::stoi(match[group].str()) : 0;
+    };
+    const std::chrono::year_month_day date{std::chrono::year(number(1)),
+                                           std::chrono::month((unsigned)number(2)),
+                                           std::chrono::day((unsigned)number(3))};
+    const int hour = number(4), minute = number(5), second = number(6);
+    const int offsetHour = number(8), offsetMinute = number(9);
+    if(!date.ok() || hour > 23 || minute > 59 || second > 59 || offsetHour > 23 ||
+       offsetMinute > 59)
+      return std::nullopt;
+
+    const auto offset = std::chrono::hours(offsetHour) + std::chrono::minutes(offsetMinute);
+    const std::chrono::sys_seconds localTime =
+        std::chrono::sys_days(date) + std::chrono::hours(hour) + std::chrono::minutes(minute) +
+        std::chrono::seconds(second);
+    const auto utcTime = match[7] == "-" ? localTime + offset : localTime - offset;
+    return std::chrono::system_clock::to_time_t(utcTime);
   }
 
   static std::string urlEncode(const std::string& str)
