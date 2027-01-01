@@ -56,16 +56,17 @@ protected:
     }
     else
     {
-      grklog.error("Unsupported URL format for GS: %s", path.c_str());
+      grklog.error("Unsupported URL format for GS: %s", withoutSecrets(path).c_str());
       throw std::runtime_error("Unsupported URL format for GS");
     }
 
-    grklog.debug("Parsed GS URL - Host: %s, Port: %d, Bucket: %s, Key: %s", parsed.host.c_str(),
-                 parsed.port, parsed.bucket.c_str(), parsed.key.c_str());
+    grklog.debug("Parsed GS URL - Host: %s, Port: %d, Bucket: %s, Key: %s",
+                 withoutSecrets(parsed.host).c_str(), parsed.port,
+                 withoutSecrets(parsed.bucket).c_str(), withoutSecrets(parsed.key).c_str());
 
     // Construct the final URL
     url_ = "https://" + parsed.host + "/" + parsed.bucket + "/" + parsed.key;
-    grklog.debug("Parsed GSFetcher URL: %s", url_.c_str());
+    grklog.debug("Parsed GSFetcher URL: %s", withoutSecrets(url_).c_str());
   }
 
   void auth(CURL* curl) override

@@ -47,21 +47,21 @@ protected:
       if(!url_.starts_with("http://") && !url_.starts_with("https://"))
       {
         grklog.error("Invalid /vsicurl/ URL: must start with http:// or https://: %s",
-                     url_.c_str());
+                     withoutSecrets(url_).c_str());
         throw std::runtime_error("Invalid /vsicurl/ URL: must start with http:// or https://");
       }
-      grklog.debug("Parsed /vsicurl/ URL: %s", url_.c_str());
+      grklog.debug("Parsed /vsicurl/ URL: %s", withoutSecrets(url_).c_str());
     }
     else if(mutable_path.starts_with("http://") || mutable_path.starts_with("https://"))
     {
       url_ = mutable_path; // Use the URL as-is
-      grklog.debug("Parsed HTTP/HTTPS URL: %s", url_.c_str());
+      grklog.debug("Parsed HTTP/HTTPS URL: %s", withoutSecrets(url_).c_str());
     }
     else
     {
       grklog.error(
           "Unsupported URL format for HTTPFetcher; must be http://, https://, or /vsicurl/: %s",
-          path.c_str());
+          withoutSecrets(path).c_str());
       throw std::runtime_error(
           "Unsupported URL format for HTTPFetcher; must be http://, https://, or /vsicurl/");
     }

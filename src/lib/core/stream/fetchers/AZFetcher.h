@@ -67,16 +67,17 @@ protected:
     }
     else
     {
-      grklog.error("Unsupported URL format for Azure Blob: %s", path.c_str());
+      grklog.error("Unsupported URL format for Azure Blob: %s", withoutSecrets(path).c_str());
       throw std::runtime_error("Unsupported URL format for Azure Blob");
     }
 
-    grklog.debug("Parsed AZ URL - Host: %s, Port: %d, Container: %s, Blob: %s", parsed.host.c_str(),
-                 parsed.port, parsed.bucket.c_str(), parsed.key.c_str());
+    grklog.debug("Parsed AZ URL - Host: %s, Port: %d, Container: %s, Blob: %s",
+                 withoutSecrets(parsed.host).c_str(), parsed.port,
+                 withoutSecrets(parsed.bucket).c_str(), withoutSecrets(parsed.key).c_str());
 
     // Construct the base URL without SAS token
     url_ = "https://" + parsed.host + "/" + parsed.bucket + "/" + parsed.key;
-    grklog.debug("Parsed AZFetcher URL: %s", url_.c_str());
+    grklog.debug("Parsed AZFetcher URL: %s", withoutSecrets(url_).c_str());
   }
 
   void auth(CURL* curl) override

@@ -67,23 +67,24 @@ protected:
       if(!parsed.host.ends_with(".dfs.core.windows.net"))
       {
         grklog.error("Invalid ADLS HTTPS URL: host must end with .dfs.core.windows.net: %s",
-                     parsed.host.c_str());
+                     withoutSecrets(parsed.host).c_str());
         throw std::runtime_error(
             "Invalid ADLS HTTPS URL: host must end with .dfs.core.windows.net");
       }
     }
     else
     {
-      grklog.error("Unsupported URL format for ADLS: %s", path.c_str());
+      grklog.error("Unsupported URL format for ADLS: %s", withoutSecrets(path).c_str());
       throw std::runtime_error("Unsupported URL format for ADLS");
     }
 
     grklog.debug("Parsed ADLS URL - Host: %s, Port: %d, Filesystem: %s, Path: %s",
-                 parsed.host.c_str(), parsed.port, parsed.bucket.c_str(), parsed.key.c_str());
+                 withoutSecrets(parsed.host).c_str(), parsed.port,
+                 withoutSecrets(parsed.bucket).c_str(), withoutSecrets(parsed.key).c_str());
 
     // Construct the base URL without SAS token
     url_ = "https://" + parsed.host + "/" + parsed.bucket + "/" + parsed.key;
-    grklog.debug("Parsed ADLSFetcher URL: %s", url_.c_str());
+    grklog.debug("Parsed ADLSFetcher URL: %s", withoutSecrets(url_).c_str());
   }
 
   void auth(CURL* curl) override

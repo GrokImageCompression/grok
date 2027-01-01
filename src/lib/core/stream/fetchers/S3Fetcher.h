@@ -245,7 +245,7 @@ protected:
   void parse(const std::string& path) override
   {
     bool is_streaming = path.starts_with("/vsis3_streaming/");
-    grklog.debug("S3Fetcher: parsing path: %s (streaming: %s)", path.c_str(),
+    grklog.debug("S3Fetcher: parsing path: %s (streaming: %s)", withoutSecrets(path).c_str(),
                  is_streaming ? "true" : "false");
 
     configureAuth();
@@ -272,12 +272,13 @@ protected:
     }
     else
     {
-      grklog.error("Unsupported URL format: %s", url_or_vsi.c_str());
+      grklog.error("Unsupported URL format: %s", withoutSecrets(url_or_vsi).c_str());
       throw std::runtime_error("Unsupported URL format");
     }
 
-    grklog.debug("S3Fetcher: parsed - Host: %s, Port: %d, Bucket: %s, Key: %s", parsed.host.c_str(),
-                 parsed.port, parsed.bucket.c_str(), parsed.key.c_str());
+    grklog.debug("S3Fetcher: parsed - Host: %s, Port: %d, Bucket: %s, Key: %s",
+                 withoutSecrets(parsed.host).c_str(), parsed.port,
+                 withoutSecrets(parsed.bucket).c_str(), withoutSecrets(parsed.key).c_str());
 
     bool use_https = useHttps();
 
@@ -292,7 +293,7 @@ protected:
       url_ = (use_https ? "https://" : "http://") + parsed.host +
              formatPort(parsed.port, use_https) + "/" + parsed.key;
     }
-    grklog.debug("S3Fetcher: constructed URL: %s", url_.c_str());
+    grklog.debug("S3Fetcher: constructed URL: %s", withoutSecrets(url_).c_str());
   }
 
   void auth(CURL* curl) override
@@ -1336,7 +1337,8 @@ private:
         parsed.bucket = host.substr(0, bucketLen);
         parsed.host = host;
         parsed.key = pathPart;
-        grklog.debug("S3Fetcher: detected virtual-hosted URL: bucket=%s", parsed.bucket.c_str());
+        grklog.debug("S3Fetcher: detected virtual-hosted URL: bucket=%s",
+                     withoutSecrets(parsed.bucket).c_str());
         return true;
       }
     }

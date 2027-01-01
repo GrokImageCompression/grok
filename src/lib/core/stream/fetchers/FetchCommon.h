@@ -40,6 +40,17 @@ struct ParsedFetchPath
   int port = 443;
 };
 
+inline std::string withoutSecrets(const std::string& address)
+{
+  auto shown = address.substr(0, address.find('?'));
+  auto scheme = shown.find("://");
+  auto host = scheme == std::string::npos ? 0 : scheme + 3;
+  auto at = shown.substr(0, shown.find('/', host)).rfind('@');
+  if(at != std::string::npos && at >= host)
+    shown.erase(host, at + 1 - host);
+  return shown;
+}
+
 struct FetchAuth
 {
   std::string username_;
