@@ -90,7 +90,7 @@ protected:
       if(const char* secret = std::getenv("GS_SECRET_ACCESS_KEY"))
       {
         secret_key = secret;
-        grklog.debug("Set GS secret key = %s", secret_key.c_str());
+        grklog.debug("Using GS secret key from GS_SECRET_ACCESS_KEY");
       }
     }
 

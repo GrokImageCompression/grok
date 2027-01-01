@@ -110,12 +110,12 @@ protected:
       if(const char* key = std::getenv("AZURE_STORAGE_KEY"))
       {
         secret = key;
-        grklog.debug("Set ADLS key = %s", secret.c_str());
+        grklog.debug("Using ADLS key from AZURE_STORAGE_KEY");
       }
       else if(const char* sas = std::getenv("AZURE_STORAGE_SAS_TOKEN"))
       {
         secret = sas;
-        grklog.debug("Set ADLS SAS token = %s", secret.c_str());
+        grklog.debug("Using ADLS SAS token from AZURE_STORAGE_SAS_TOKEN");
       }
     }
 
@@ -132,7 +132,7 @@ protected:
       // Append SAS token to URL
       final_url += secret;
       curl_easy_setopt(curl, CURLOPT_URL, final_url.c_str());
-      grklog.debug("Applied ADLS SAS token authentication, final URL: %s", final_url.c_str());
+      grklog.debug("Applied ADLS SAS token authentication");
     }
     else
     {

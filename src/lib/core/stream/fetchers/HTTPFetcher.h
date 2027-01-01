@@ -107,13 +107,13 @@ protected:
     }
 
     // Log custom headers and bearer token usage
-    for(const auto& hdr : auth_.custom_headers_)
+    if(!auth_.custom_headers_.empty())
     {
-      grklog.debug("Using custom header: %s", hdr.c_str());
+      grklog.debug("Using %zu custom headers", auth_.custom_headers_.size());
     }
     if(!auth_.bearer_token_.empty())
     {
-      grklog.debug("Using bearer token: %s", auth_.bearer_token_.c_str());
+      grklog.debug("Using bearer token");
     }
   }
 
