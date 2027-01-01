@@ -47,43 +47,7 @@ bool detectFormat(const uint8_t* buffer, GRK_CODEC_FORMAT* fmt);
 class StreamGenerator
 {
 public:
-  StreamGenerator(grk_stream_params* src)
-  {
-    streamParams_.initial_offset = src->initial_offset;
-    streamParams_.double_buffer_len = src->double_buffer_len;
-    streamParams_.initial_double_buffer_len = src->initial_double_buffer_len;
-    streamParams_.from_network = src->from_network;
-    streamParams_.is_read_stream = src->is_read_stream;
-
-    safe_strcpy(streamParams_.file, src->file);
-    streamParams_.use_stdio = src->use_stdio;
-
-    streamParams_.buf = src->buf; // Shallow copy; allocate if deep copy needed
-    streamParams_.buf_len = src->buf_len;
-    streamParams_.buf_compressed_len = src->buf_compressed_len;
-
-    streamParams_.read_at_fn = src->read_at_fn;
-    streamParams_.reads_cannot_overlap = src->reads_cannot_overlap;
-    streamParams_.write_fn = src->write_fn;
-    streamParams_.seek_fn = src->seek_fn;
-    streamParams_.free_user_data_fn = src->free_user_data_fn;
-    streamParams_.user_data = src->user_data; // Shallow copy
-    streamParams_.stream_len = src->stream_len;
-
-    safe_strcpy(streamParams_.username, src->username);
-    safe_strcpy(streamParams_.password, src->password);
-    safe_strcpy(streamParams_.bearer_token, src->bearer_token);
-    streamParams_.num_custom_headers = src->num_custom_headers;
-    for(uint8_t i = 0; i < src->num_custom_headers; ++i)
-      safe_strcpy(streamParams_.custom_headers[i], src->custom_headers[i]);
-    safe_strcpy(streamParams_.region, src->region);
-
-    safe_strcpy(streamParams_.s3_endpoint, src->s3_endpoint);
-    streamParams_.s3_use_https = src->s3_use_https;
-    streamParams_.s3_use_virtual_hosting = src->s3_use_virtual_hosting;
-    streamParams_.s3_no_sign_request = src->s3_no_sign_request;
-    streamParams_.s3_allow_insecure = src->s3_allow_insecure;
-  }
+  StreamGenerator(grk_stream_params* src) : streamParams_(*src) {}
   IStream* create(void)
   {
     if(streamParams_.buf && streamParams_.buf_len)
@@ -102,9 +66,9 @@ public:
       {
         std::string_view file{streamParams_.file};
         bool isNetwork = file.starts_with("http://") || file.starts_with("https://") ||
-                         file.starts_with("/vsis3/") || file.starts_with("/vsicurl/") ||
-                         file.starts_with("/vsiaz/") || file.starts_with("/vsiadls/") ||
-                         file.starts_with("/vsigs/");
+                         file.starts_with("/vsis3/") || file.starts_with("/vsis3_streaming/") ||
+                         file.starts_with("/vsicurl/") || file.starts_with("/vsiaz/") ||
+                         file.starts_with("/vsiadls/") || file.starts_with("/vsigs/");
         if(isNetwork)
           return createCurlFetchStream();
       }
@@ -203,17 +167,7 @@ private:
   }
 
 private:
-  grk_stream_params streamParams_{};
-
-  template<size_t N>
-  void safe_strcpy(char (&dest)[N], const char* src)
-  {
-    if(!src || !src[0])
-      return;
-    size_t len = strnlen(src, N - 1);
-    memcpy(dest, src, len);
-    dest[len] = '\0';
-  }
+  grk_stream_params streamParams_;
 };
 
 } // namespace grk

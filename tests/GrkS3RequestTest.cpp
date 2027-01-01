@@ -34,6 +34,7 @@ struct AddressCase
   std::string endpoint;
   int8_t useVirtualHosting;
   std::string expectedUrl;
+  const char* path = "/vsis3/bucket/key.jp2";
 };
 
 const AddressCase PROXIED_CASES[] = {
@@ -41,11 +42,13 @@ const AddressCase PROXIED_CASES[] = {
     {"", 1, "http://bucket.s3.us-east-1.amazonaws.com/key.jp2"},
     {"http://localhost:9000", -1, "http://localhost:9000/bucket/key.jp2"},
     {"http://localhost:9000", 1, "http://bucket.localhost:9000/key.jp2"},
+    {"http://localhost:9000", -1, "http://localhost:9000/bucket/key.jp2",
+     "/vsis3_streaming/bucket/key.jp2"},
 };
 
 void discardLog(const char*, void*) {}
 
-std::string receiveRequestedUrl(int listenDescriptor)
+std::string receiveRequest(int listenDescriptor)
 {
   int connectionDescriptor = accept(listenDescriptor, nullptr, nullptr);
   if(connectionDescriptor < 0)
@@ -63,42 +66,74 @@ std::string receiveRequestedUrl(int listenDescriptor)
       "HTTP/1.1 404 Not Found\r\nContent-Length: 0\r\nConnection: close\r\n\r\n";
   send(connectionDescriptor, response.data(), response.size(), MSG_NOSIGNAL);
   close(connectionDescriptor);
-
-  size_t urlStart = request.find(' ') + 1;
-  return request.substr(urlStart, request.find(' ', urlStart) - urlStart);
+  return request;
 }
 
-bool isExpectedUrlRequested(int listenDescriptor, const AddressCase& addressCase)
+std::string requestFor(int listenDescriptor, grk_stream_params& streamParams)
 {
-  std::string url;
-  std::thread server([&] { url = receiveRequestedUrl(listenDescriptor); });
-
+  std::string request;
+  std::thread server([&] { request = receiveRequest(listenDescriptor); });
   grk_decompress_parameters params = {};
+  if(grk_object* codec = grk_decompress_init(&streamParams, &params))
+    grk_object_unref(codec);
+  server.join();
+  return request;
+}
+
+grk_stream_params s3StreamParams(const char* path, const std::string& endpoint)
+{
   grk_stream_params streamParams = {};
   streamParams.is_read_stream = true;
   streamParams.s3_use_https = -1;
   streamParams.s3_no_sign_request = true;
+  snprintf(streamParams.s3_endpoint, sizeof(streamParams.s3_endpoint), "%s", endpoint.c_str());
+  snprintf(streamParams.file, sizeof(streamParams.file), "%s", path);
+  return streamParams;
+}
+
+bool isExpectedUrlRequested(int listenDescriptor, const AddressCase& addressCase)
+{
+  grk_stream_params streamParams = s3StreamParams(addressCase.path, addressCase.endpoint);
   streamParams.s3_use_virtual_hosting = addressCase.useVirtualHosting;
-  snprintf(streamParams.s3_endpoint, sizeof(streamParams.s3_endpoint), "%s",
-           addressCase.endpoint.c_str());
-  snprintf(streamParams.file, sizeof(streamParams.file), "/vsis3/bucket/key.jp2");
-  if(grk_object* codec = grk_decompress_init(&streamParams, &params))
-    grk_object_unref(codec);
-  server.join();
+  std::string request = requestFor(listenDescriptor, streamParams);
+  size_t urlStart = request.find(' ') + 1;
+  std::string url = request.substr(urlStart, request.find(' ', urlStart) - urlStart);
 
   if(url == addressCase.expectedUrl)
     return true;
-  fprintf(stderr, "endpoint '%s', virtual hosting %d: requested '%s', expected '%s'\n",
-          addressCase.endpoint.c_str(), addressCase.useVirtualHosting, url.c_str(),
-          addressCase.expectedUrl.c_str());
+  fprintf(stderr, "%s, endpoint '%s', virtual hosting %d: requested '%s', expected '%s'\n",
+          addressCase.path, addressCase.endpoint.c_str(), addressCase.useVirtualHosting,
+          url.c_str(), addressCase.expectedUrl.c_str());
   return false;
+}
+
+bool areStreamSettingsUsed(int listenDescriptor, const std::string& proxy)
+{
+  grk_stream_params streamParams =
+      s3StreamParams("/vsis3/bucket/key.jp2", "http://object-store.invalid");
+  snprintf(streamParams.proxy, sizeof(streamParams.proxy), "%s", proxy.c_str());
+  snprintf(streamParams.cookie, sizeof(streamParams.cookie), "session=1");
+  snprintf(streamParams.user_agent, sizeof(streamParams.user_agent), "grk-test-agent");
+  std::string request = requestFor(listenDescriptor, streamParams);
+
+  bool areUsed = true;
+  for(const char* expected : {"http://object-store.invalid/bucket/key.jp2", "Cookie: session=1",
+                              "User-Agent: grk-test-agent"})
+  {
+    if(request.find(expected) == std::string::npos)
+    {
+      fprintf(stderr, "'%s' is missing from the request '%s'\n", expected, request.c_str());
+      areUsed = false;
+    }
+  }
+  return areUsed;
 }
 } // namespace
 
 int main(void)
 {
-  for(const char* name : {"AWS_S3_ENDPOINT", "NO_PROXY", "no_proxy", "http_proxy", "ALL_PROXY",
-                          "all_proxy"})
+  for(const char* name :
+      {"AWS_S3_ENDPOINT", "NO_PROXY", "no_proxy", "http_proxy", "ALL_PROXY", "all_proxy"})
     unsetenv(name);
   setenv("AWS_REGION", "us-east-1", 1);
 
@@ -128,7 +163,8 @@ int main(void)
 
   int status = 0;
   // curl sends a proxy the whole url, so no request leaves the machine
-  setenv("GRK_CURL_PROXY", ("http://127.0.0.1:" + port).c_str(), 1);
+  const std::string proxy = "http://127.0.0.1:" + port;
+  setenv("GRK_CURL_PROXY", proxy.c_str(), 1);
   for(const auto& addressCase : PROXIED_CASES)
   {
     if(!isExpectedUrlRequested(listenDescriptor, addressCase))
@@ -139,6 +175,9 @@ int main(void)
   unsetenv("GRK_CURL_PROXY");
   const AddressCase ipv6Case = {"http://[::ffff:127.0.0.1]:" + port, -1, "/bucket/key.jp2"};
   if(!isExpectedUrlRequested(listenDescriptor, ipv6Case))
+    status = 1;
+
+  if(!areStreamSettingsUsed(listenDescriptor, proxy))
     status = 1;
 
   close(listenDescriptor);
