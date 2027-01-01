@@ -49,11 +49,6 @@ protected:
       parsed.host = "storage.googleapis.com";
       parsed.port = 443;
     }
-    else if(mutable_path.starts_with("https://"))
-    {
-      // Parse HTTPS path using FetchPathParser
-      FetchPathParser::parseHttpsPath(mutable_path, parsed);
-    }
     else
     {
       grklog.error("Unsupported URL format for GS: %s", withoutSecrets(path).c_str());

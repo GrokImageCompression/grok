@@ -47,9 +47,6 @@ namespace grk
  * ╠═══════════════════════════════════════════════════════════════════════════╣
  * ║  /vsis3/bucket/key              VSI path                                ║
  * ║  /vsis3_streaming/bucket/key    VSI streaming path                      ║
- * ║  https://host/bucket/key        Direct HTTPS URL                        ║
- * ║  http://host:port/bucket/key    Direct HTTP URL (e.g. MinIO)            ║
- * ║  https://bucket.s3.region.amazonaws.com/key   Virtual-hosted URL        ║
  * ╚═══════════════════════════════════════════════════════════════════════════╝
  *
  * ╔═══════════════════════════════════════════════════════════════════════════╗
@@ -258,17 +255,6 @@ protected:
     {
       FetchPathParser::parseVsiPath(url_or_vsi, parsed, is_streaming ? "vsis3_streaming" : "vsis3");
       configureEndpoint(parsed, use_virtual_hosting);
-    }
-    else if(url_or_vsi.starts_with("https://") || url_or_vsi.starts_with("http://"))
-    {
-      bool is_virtual_host = handleVirtualHosting(url_or_vsi, parsed);
-      if(!is_virtual_host)
-      {
-        if(url_or_vsi.starts_with("https://"))
-          FetchPathParser::parseHttpsPath(url_or_vsi, parsed);
-        else
-          parseHttpUrl(url_or_vsi, parsed);
-      }
     }
     else
     {
@@ -1275,114 +1261,6 @@ private:
                                       : "s3." + auth_.region_ + ".amazonaws.com";
       parsed.port = defaultPort;
     }
-  }
-
-  bool handleVirtualHosting(const std::string& url, ParsedFetchPath& parsed)
-  {
-    if(!isVirtualHostingEnabled())
-      return false;
-
-    // Strip protocol
-    std::string urlBody = url;
-    if(urlBody.starts_with("https://"))
-      urlBody = urlBody.substr(8);
-    else if(urlBody.starts_with("http://"))
-      urlBody = urlBody.substr(7);
-
-    // Extract host
-    size_t slashPos = urlBody.find('/');
-    if(slashPos == std::string::npos)
-      return false;
-
-    std::string hostPort = urlBody.substr(0, slashPos);
-    std::string pathPart = urlBody.substr(slashPos + 1);
-
-    // Strip port from host
-    std::string host = hostPort;
-    size_t colonPos = hostPort.find(':');
-    if(colonPos != std::string::npos)
-    {
-      host = hostPort.substr(0, colonPos);
-      try
-      {
-        parsed.port = std::stoi(hostPort.substr(colonPos + 1));
-      }
-      catch(...)
-      {
-        parsed.port = useHttps() ? 443 : 80;
-      }
-    }
-
-    // Determine S3 endpoint suffix (check pre-configured first, then env var)
-    std::string s3Endpoint;
-    if(!auth_.s3_endpoint_.empty())
-      s3Endpoint = auth_.s3_endpoint_;
-    else
-      s3Endpoint =
-          EnvVarManager::get_string("AWS_S3_ENDPOINT", "s3." + auth_.region_ + ".amazonaws.com");
-    if(s3Endpoint.starts_with("https://"))
-      s3Endpoint = s3Endpoint.substr(8);
-    else if(s3Endpoint.starts_with("http://"))
-      s3Endpoint = s3Endpoint.substr(7);
-    colonPos = s3Endpoint.find(':');
-    if(colonPos != std::string::npos)
-      s3Endpoint = s3Endpoint.substr(0, colonPos);
-
-    // Check if host is bucket.endpoint
-    if(host.ends_with(s3Endpoint))
-    {
-      size_t bucketLen = host.length() - s3Endpoint.length() - 1;
-      if(bucketLen > 0 && host[bucketLen] == '.')
-      {
-        parsed.bucket = host.substr(0, bucketLen);
-        parsed.host = host;
-        parsed.key = pathPart;
-        grklog.debug("S3Fetcher: detected virtual-hosted URL: bucket=%s",
-                     withoutSecrets(parsed.bucket).c_str());
-        return true;
-      }
-    }
-    return false;
-  }
-
-  // Parse http:// URLs (similar to FetchPathParser::parseHttpsPath but for http)
-  static void parseHttpUrl(std::string& url, ParsedFetchPath& parsed)
-  {
-    if(!url.starts_with("http://"))
-      throw std::runtime_error("Invalid HTTP URL");
-    url = url.substr(7);
-
-    size_t slashPos = url.find('/');
-    if(slashPos == std::string::npos)
-      throw std::runtime_error("Invalid HTTP URL: no path");
-
-    std::string hostPort = url.substr(0, slashPos);
-    std::string path = url.substr(slashPos + 1);
-
-    size_t colonPos = hostPort.find(':');
-    if(colonPos != std::string::npos)
-    {
-      parsed.host = hostPort.substr(0, colonPos);
-      try
-      {
-        parsed.port = std::stoi(hostPort.substr(colonPos + 1));
-      }
-      catch(...)
-      {
-        parsed.port = 80;
-      }
-    }
-    else
-    {
-      parsed.host = hostPort;
-      parsed.port = 80;
-    }
-
-    size_t bucketEnd = path.find('/');
-    if(bucketEnd == std::string::npos)
-      throw std::runtime_error("Invalid HTTP URL: no key after bucket");
-    parsed.bucket = path.substr(0, bucketEnd);
-    parsed.key = path.substr(bucketEnd + 1);
   }
 
   // ═══════════════════════════════════════════════════════════════════

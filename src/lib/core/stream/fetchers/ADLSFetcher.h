@@ -60,18 +60,6 @@ protected:
       parsed.host = account + ".dfs.core.windows.net";
       parsed.port = 443;
     }
-    else if(mutable_path.starts_with("https://"))
-    {
-      // Parse HTTPS path using FetchPathParser
-      FetchPathParser::parseHttpsPath(mutable_path, parsed);
-      if(!parsed.host.ends_with(".dfs.core.windows.net"))
-      {
-        grklog.error("Invalid ADLS HTTPS URL: host must end with .dfs.core.windows.net: %s",
-                     withoutSecrets(parsed.host).c_str());
-        throw std::runtime_error(
-            "Invalid ADLS HTTPS URL: host must end with .dfs.core.windows.net");
-      }
-    }
     else
     {
       grklog.error("Unsupported URL format for ADLS: %s", withoutSecrets(path).c_str());

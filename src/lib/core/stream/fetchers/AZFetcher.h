@@ -60,11 +60,6 @@ protected:
       parsed.host = account + ".blob.core.windows.net";
       parsed.port = 443;
     }
-    else if(path.starts_with("https://"))
-    {
-      // Parse HTTPS path using FetchPathParser
-      FetchPathParser::parseHttpsPath(mutable_path, parsed);
-    }
     else
     {
       grklog.error("Unsupported URL format for Azure Blob: %s", withoutSecrets(path).c_str());
