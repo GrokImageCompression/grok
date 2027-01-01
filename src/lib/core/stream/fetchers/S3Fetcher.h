@@ -282,8 +282,7 @@ protected:
 
     bool use_https = useHttps();
 
-    if((!auth_.s3_endpoint_.empty() || EnvVarManager::get("AWS_S3_ENDPOINT")) &&
-       !use_virtual_hosting)
+    if(!use_virtual_hosting)
     {
       url_ = (use_https ? "https://" : "http://") + parsed.host +
              formatPort(parsed.port, use_https) + "/" + parsed.bucket + "/" + parsed.key;
@@ -1247,7 +1246,8 @@ private:
       else if(endpoint.starts_with("http://"))
         endpoint = endpoint.substr(7);
 
-      size_t portPos = endpoint.find(':');
+      size_t hostEnd = endpoint.starts_with('[') ? endpoint.find(']') : 0;
+      size_t portPos = endpoint.find(':', hostEnd);
       if(portPos != std::string::npos)
       {
         parsed.host = endpoint.substr(0, portPos);

@@ -1114,6 +1114,10 @@ if(GRK_ENABLE_LIBCURL AND GRK_HAVE_LIBCURL AND CMAKE_SYSTEM_NAME STREQUAL "Linux
   add_executable(grk_fetch_stream_leak_test GrkFetchStreamLeakTest.cpp)
   target_link_libraries(grk_fetch_stream_leak_test ${GROK_CORE_NAME} spdlog::spdlog)
   add_test(NAME grk_fetch_stream_leak_test COMMAND grk_fetch_stream_leak_test)
+
+  add_executable(grk_s3_request_test GrkS3RequestTest.cpp)
+  target_link_libraries(grk_s3_request_test ${GROK_CORE_NAME} spdlog::spdlog)
+  add_test(NAME grk_s3_request_test COMMAND grk_s3_request_test)
 endif()
 
 # ycbcr at 1,1 subsampling stores plain interleaved triples rather than clumps, and needs
