@@ -37,7 +37,6 @@ struct ParsedFetchPath
   std::string host;
   std::string bucket;
   std::string key;
-  int port = 443;
 };
 
 inline std::string withoutSecrets(const std::string& address)

@@ -47,7 +47,6 @@ protected:
       // Parse /vsigs/ path using FetchPathParser
       FetchPathParser::parseVsiPath(mutable_path, parsed, "vsigs");
       parsed.host = "storage.googleapis.com";
-      parsed.port = 443;
     }
     else
     {
@@ -55,9 +54,9 @@ protected:
       throw std::runtime_error("Unsupported URL format for GS");
     }
 
-    grklog.debug("Parsed GS URL - Host: %s, Port: %d, Bucket: %s, Key: %s",
-                 withoutSecrets(parsed.host).c_str(), parsed.port,
-                 withoutSecrets(parsed.bucket).c_str(), withoutSecrets(parsed.key).c_str());
+    grklog.debug("Parsed GS URL - Host: %s, Bucket: %s, Key: %s",
+                 withoutSecrets(parsed.host).c_str(), withoutSecrets(parsed.bucket).c_str(),
+                 withoutSecrets(parsed.key).c_str());
 
     // Construct the final URL
     url_ = "https://" + parsed.host + "/" + parsed.bucket + "/" + parsed.key;

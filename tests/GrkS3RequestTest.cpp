@@ -15,6 +15,7 @@
  *
  */
 
+#include <atomic>
 #include <cstdio>
 #include <cstdlib>
 #include <string>
@@ -22,6 +23,7 @@
 
 #include <arpa/inet.h>
 #include <netinet/in.h>
+#include <poll.h>
 #include <sys/socket.h>
 #include <unistd.h>
 
@@ -29,6 +31,8 @@
 
 namespace
 {
+const int POLL_MILLISECONDS = 5;
+
 struct AddressCase
 {
   std::string endpoint;
@@ -44,7 +48,12 @@ const AddressCase PROXIED_CASES[] = {
     {"http://localhost:9000", 1, "http://bucket.localhost:9000/key.jp2"},
     {"http://localhost:9000", -1, "http://localhost:9000/bucket/key.jp2",
      "/vsis3_streaming/bucket/key.jp2"},
+    {"http://localhost:9000/", -1, "http://localhost:9000/bucket/key.jp2"},
+    {"http://localhost:9000/storage", -1, "http://localhost:9000/storage/bucket/key.jp2"},
 };
+
+const char* INVALID_ENDPOINTS[] = {"http://localhost:443junk", "http://localhost:junk",
+                                   "http://localhost:-1", "http://localhost:99999"};
 
 void discardLog(const char*, void*) {}
 
@@ -72,10 +81,19 @@ std::string receiveRequest(int listenDescriptor)
 std::string requestFor(int listenDescriptor, grk_stream_params& streamParams)
 {
   std::string request;
-  std::thread server([&] { request = receiveRequest(listenDescriptor); });
+  std::atomic<bool> isOpenFinished{false};
+  std::thread server([&] {
+    pollfd pendingConnection = {listenDescriptor, POLLIN, 0};
+    while(!isOpenFinished)
+    {
+      if(poll(&pendingConnection, 1, POLL_MILLISECONDS) > 0)
+        request = receiveRequest(listenDescriptor);
+    }
+  });
   grk_decompress_parameters params = {};
   if(grk_object* codec = grk_decompress_init(&streamParams, &params))
     grk_object_unref(codec);
+  isOpenFinished = true;
   server.join();
   return request;
 }
@@ -146,8 +164,6 @@ int main(void)
   grk_set_msg_handlers(handlers);
 
   int listenDescriptor = socket(AF_INET, SOCK_STREAM, 0);
-  timeval acceptTimeout = {5, 0};
-  setsockopt(listenDescriptor, SOL_SOCKET, SO_RCVTIMEO, &acceptTimeout, sizeof(acceptTimeout));
   sockaddr_in address = {};
   address.sin_family = AF_INET;
   address.sin_addr.s_addr = htonl(INADDR_LOOPBACK);
@@ -179,6 +195,18 @@ int main(void)
 
   if(!areStreamSettingsUsed(listenDescriptor, proxy))
     status = 1;
+
+  setenv("GRK_CURL_PROXY", proxy.c_str(), 1);
+  for(const char* endpoint : INVALID_ENDPOINTS)
+  {
+    grk_stream_params streamParams = s3StreamParams("/vsis3/bucket/key.jp2", endpoint);
+    std::string request = requestFor(listenDescriptor, streamParams);
+    if(!request.empty())
+    {
+      fprintf(stderr, "invalid endpoint '%s' sent the request '%s'\n", endpoint, request.c_str());
+      status = 1;
+    }
+  }
 
   close(listenDescriptor);
   return status;

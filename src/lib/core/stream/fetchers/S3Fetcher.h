@@ -265,21 +265,20 @@ protected:
       throw std::runtime_error("Unsupported URL format");
     }
 
-    grklog.debug("S3Fetcher: parsed - Host: %s, Port: %d, Bucket: %s, Key: %s",
-                 withoutSecrets(parsed.host).c_str(), parsed.port,
-                 withoutSecrets(parsed.bucket).c_str(), withoutSecrets(parsed.key).c_str());
+    grklog.debug("S3Fetcher: parsed - Host: %s, Bucket: %s, Key: %s",
+                 withoutSecrets(parsed.host).c_str(), withoutSecrets(parsed.bucket).c_str(),
+                 withoutSecrets(parsed.key).c_str());
 
     bool use_https = useHttps();
 
     if(!use_virtual_hosting)
     {
-      url_ = (use_https ? "https://" : "http://") + parsed.host +
-             formatPort(parsed.port, use_https) + "/" + parsed.bucket + "/" + parsed.key;
+      url_ = (use_https ? "https://" : "http://") + parsed.host + "/" + parsed.bucket + "/" +
+             parsed.key;
     }
     else
     {
-      url_ = (use_https ? "https://" : "http://") + parsed.host +
-             formatPort(parsed.port, use_https) + "/" + parsed.key;
+      url_ = (use_https ? "https://" : "http://") + parsed.host + "/" + parsed.key;
     }
     grklog.debug("S3Fetcher: constructed URL: %s", withoutSecrets(url_).c_str());
   }
@@ -1201,12 +1200,6 @@ private:
     return EnvVarManager::get_string("AWS_HTTPS", "YES") != "NO";
   }
 
-  static std::string formatPort(int port, bool https)
-  {
-    int defaultPort = https ? 443 : 80;
-    return port != defaultPort ? ":" + std::to_string(port) : "";
-  }
-
   bool isVirtualHostingEnabled() const
   {
     if(auth_.s3_use_virtual_hosting_ != 0)
@@ -1216,9 +1209,6 @@ private:
 
   void configureEndpoint(ParsedFetchPath& parsed, bool useVirtualHosting)
   {
-    bool https = useHttps();
-    int defaultPort = https ? 443 : 80;
-
     // Check pre-configured endpoint first, then env var
     std::optional<std::string> s3Endpoint;
     if(!auth_.s3_endpoint_.empty())
@@ -1234,25 +1224,8 @@ private:
       else if(endpoint.starts_with("http://"))
         endpoint = endpoint.substr(7);
 
-      size_t hostEnd = endpoint.starts_with('[') ? endpoint.find(']') : 0;
-      size_t portPos = endpoint.find(':', hostEnd);
-      if(portPos != std::string::npos)
-      {
-        parsed.host = endpoint.substr(0, portPos);
-        try
-        {
-          parsed.port = std::stoi(endpoint.substr(portPos + 1));
-        }
-        catch(...)
-        {
-          parsed.port = defaultPort;
-        }
-      }
-      else
-      {
-        parsed.host = endpoint;
-        parsed.port = defaultPort;
-      }
+      endpoint.erase(endpoint.find_last_not_of('/') + 1);
+      parsed.host = endpoint;
 
       if(useVirtualHosting)
         parsed.host = parsed.bucket + "." + parsed.host;
@@ -1261,7 +1234,6 @@ private:
     {
       parsed.host = useVirtualHosting ? parsed.bucket + ".s3." + auth_.region_ + ".amazonaws.com"
                                       : "s3." + auth_.region_ + ".amazonaws.com";
-      parsed.port = defaultPort;
     }
   }
 

@@ -58,7 +58,6 @@ protected:
       }
       FetchPathParser::parseVsiPath(mutable_path, parsed, "vsiaz");
       parsed.host = account + ".blob.core.windows.net";
-      parsed.port = 443;
     }
     else
     {
@@ -66,9 +65,9 @@ protected:
       throw std::runtime_error("Unsupported URL format for Azure Blob");
     }
 
-    grklog.debug("Parsed AZ URL - Host: %s, Port: %d, Container: %s, Blob: %s",
-                 withoutSecrets(parsed.host).c_str(), parsed.port,
-                 withoutSecrets(parsed.bucket).c_str(), withoutSecrets(parsed.key).c_str());
+    grklog.debug("Parsed AZ URL - Host: %s, Container: %s, Blob: %s",
+                 withoutSecrets(parsed.host).c_str(), withoutSecrets(parsed.bucket).c_str(),
+                 withoutSecrets(parsed.key).c_str());
 
     // Construct the base URL without SAS token
     url_ = "https://" + parsed.host + "/" + parsed.bucket + "/" + parsed.key;
